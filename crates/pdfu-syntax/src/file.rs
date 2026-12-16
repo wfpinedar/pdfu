@@ -208,6 +208,16 @@ impl File {
                 stack.pop();
                 parsed?
             }
+            Some(XrefEntry::Compressed { stream, .. }) if id.generation == 0 => {
+                let offset = match self.xref.get(stream) {
+                    Some(XrefEntry::InUse { offset, .. }) => offset,
+                    _ => 0,
+                };
+                return Err(SyntaxError::new(
+                    SyntaxErrorKind::UnsupportedObjectStream(id),
+                    offset,
+                ));
+            }
             _ => Object::Null,
         };
 

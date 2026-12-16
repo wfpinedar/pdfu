@@ -89,9 +89,10 @@ pub enum SyntaxErrorKind {
     /// Tabla de referencias cruzadas mal formada.
     #[error("invalid cross-reference table")]
     InvalidXref,
-    /// La xref es un stream (PDF 1.5+): llega en la siguiente entrega de M1.
-    #[error("cross-reference streams are not supported yet")]
-    UnsupportedXrefStream,
+    /// El objeto está dentro de un object stream: llega en la siguiente
+    /// entrega de M1. El offset es el del object stream, si se conoce.
+    #[error("object {0} is inside an object stream, not supported yet")]
+    UnsupportedObjectStream(ObjectId),
     /// En el offset indicado por la xref hay otro objeto.
     #[error("expected object {expected}, found {found}")]
     ObjectMismatch {

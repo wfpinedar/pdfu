@@ -9,9 +9,10 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 ## Dónde estamos
 
 > **Hito actual: M1, Capa sintáctica (🚧).** M0 cerrado con la CI en verde.
-> Entregas 1 y 2 de M1 hechas: lexer, objetos, xref clásica con `/Prev`,
-> resolución perezosa, filtros de streams, `pdfu objects` y `pdfu stream`.
-> **Siguiente entrega:** xref streams → object streams.
+> Entregas 1 a 3 de M1 hechas: lexer, objetos, xref clásica y xref streams
+> (también híbridos), resolución perezosa, filtros, `pdfu objects` y
+> `pdfu stream`. **Siguiente entrega:** object streams, con lo que ya se
+> leerán por completo los PDFs modernos.
 >
 > **Siguiente: M2, Modelo de documento.**
 >
@@ -86,8 +87,13 @@ carga perezosa. Ver [ADR 0002](docs/adr/0002-parser-propio.md).
 - [x] LZW validado contra un vector de libtiff; fuzz target `decode_filters`
 - [x] `pdfu stream <archivo> <n> [--raw]`
 
+**Entrega 3 ✅**
+- [x] Xref streams (PDF 1.5): `/W`, `/Index`, tipo por defecto y filtros con predictor
+- [x] Cadenas `/Prev` que mezclan tablas clásicas y xref streams
+- [x] Archivos híbridos (`/XRefStm`): el stream oculto completa las entradas libres u omitidas de la tabla
+- [x] Entradas comprimidas (`XrefEntry::Compressed`); leerlas da un error explícito hasta la siguiente entrega
+
 **Entregas siguientes**
-- [ ] Xref streams (PDF 1.5) y archivos híbridos (`/XRefStm`)
 - [ ] Object streams (`/Type /ObjStm`)
 - [ ] Recuperación: reconstruir la xref escaneando `obj` si está rota
 - [ ] Benchmarks con `criterion` (archivo de 1000 páginas, xref grande)

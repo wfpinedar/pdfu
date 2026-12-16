@@ -20,6 +20,12 @@ el proyecto sigue [SemVer](https://semver.org/lang/es/).
 - `File::decode_stream`, con límite de salida contra bombas de descompresión (512 MiB por defecto) y tolerancia a streams truncados.
 - `pdfu stream <archivo> <n> [--raw]`.
 - Fixture `filters.pdf`, vector LZW de libtiff y fuzz target `decode_filters`.
+- M1 (entrega 3): xref streams (PDF 1.5), cadenas `/Prev` mixtas y archivos híbridos (`/XRefStm`). Nueva entrada `XrefEntry::Compressed` para objetos en object streams.
+- `pdfu objects` lista también los objetos comprimidos.
+- Fixtures `xref-stream.pdf` e `hybrid.pdf`.
+
+### Cambiado
+- `SyntaxErrorKind::UnsupportedXrefStream` desaparece; leer un objeto de un object stream da `UnsupportedObjectStream` hasta la siguiente entrega.
 
 ### Corregido
 - CI: el job de fuzzing compilaba para `x86_64-unknown-linux-musl` (target por defecto del `cargo-fuzz` precompilado), incompatible con AddressSanitizer. Ahora usa el target del host y guarda como artefacto las entradas que provoquen fallos.

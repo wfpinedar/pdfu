@@ -20,6 +20,8 @@ válidos): los versionados en git son la referencia.
 | `wrong-length.pdf` | `/Length` incorrecto (9999): se recupera buscando `endstream` |
 | `junk-before-header.pdf` | Basura antes de `%PDF-`; offsets relativos a la cabecera |
 | `filters.pdf` | Un stream por filtro: Flate (4), Flate + PNG Up (6), LZW (7), ASCIIHex (8), ASCII85 (9), RunLength (10), ASCII85 + Flate (11), Flate + DCT sin decodificar (12), `/DecodeParms` indirecto (13 → 14), filtro desconocido (15) y LZW con `/EarlyChange 0` (16) |
+| `xref-stream.pdf` | PDF 1.5 con xref stream (Flate + PNG Up, `/W [1 2 2]`) y object stream (6, con los objetos 5 y 7); actualización incremental con otro xref stream sin predictor, `/W [0 2 1]` e `/Index [4 1 9 1]` |
+| `hybrid.pdf` | Híbrido: tabla clásica con `/XRefStm`; el stream oculto define el objeto 6 (ausente de la tabla) y el 7, comprimido en el object stream 8 (libre en la tabla) |
 | `lzw-libtiff.bin` | Datos LZW producidos por libtiff (no es un PDF). Lo genera [`lzw_libtiff.py`](lzw_libtiff.py), que necesita Pillow |
 
 Para añadir un caso: amplía `generate.py`, regenera, documéntalo aquí y

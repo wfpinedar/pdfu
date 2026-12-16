@@ -94,13 +94,15 @@ fn open_file(path: &Path) -> anyhow::Result<File> {
     File::parse(bytes).with_context(|| format!("cannot parse {}", path.display()))
 }
 
-/// Objetos en uso de la xref, todos o solo el número `only`.
+/// Objetos en uso de la xref (también los comprimidos en object streams),
+/// todos o solo el número `only`.
 fn in_use_ids(file: &File, only: Option<u32>) -> Vec<ObjectId> {
     file.xref()
         .iter()
         .filter(|(number, _)| only.is_none_or(|n| n == *number))
         .filter_map(|(number, entry)| match entry {
             XrefEntry::InUse { generation, .. } => Some(ObjectId::new(number, generation)),
+            XrefEntry::Compressed { .. } => Some(ObjectId::new(number, 0)),
             _ => None,
         })
         .collect()

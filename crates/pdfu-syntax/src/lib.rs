@@ -17,7 +17,8 @@
 //! - **Acotado:** la decodificación de streams tiene un límite de salida
 //!   ([`DecodeLimits`]) contra bombas de descompresión.
 //!
-//! Estado: hito M1 en curso, xref clásica y filtros. Ver `ROADMAP.md`.
+//! Estado: hito M1 en curso: xref clásica, xref streams, archivos híbridos y
+//! filtros. Faltan los object streams. Ver `ROADMAP.md`.
 
 mod error;
 mod file;

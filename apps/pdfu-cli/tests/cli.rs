@@ -169,3 +169,16 @@ fn stream_rejects_non_streams_and_bad_filters() {
         "stderr: {stderr}"
     );
 }
+
+#[test]
+fn stream_reads_objects_through_xref_streams() {
+    let path = fixture("xref-stream.pdf");
+    let output = pdfu(&["stream".as_ref(), path.as_os_str(), "4".as_ref()]);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"BT /F1 24 Tf 72 720 Td (Editado) Tj ET");
+}

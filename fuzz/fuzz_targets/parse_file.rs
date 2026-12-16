@@ -18,6 +18,7 @@ fuzz_target!(|data: &[u8]| {
         .iter()
         .filter_map(|(number, entry)| match entry {
             XrefEntry::InUse { generation, .. } => Some(ObjectId::new(number, generation)),
+            XrefEntry::Compressed { .. } => Some(ObjectId::new(number, 0)),
             _ => None,
         })
         .collect();

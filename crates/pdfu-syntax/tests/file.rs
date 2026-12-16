@@ -213,9 +213,10 @@ fn structural_errors_on_open() {
         kind(b"%PDF-1.7\n1 0 obj 1 endobj\n"),
         SyntaxErrorKind::MissingStartXref
     );
+    // `startxref` apunta a un objeto que no es un xref stream.
     assert_eq!(
         kind(b"%PDF-1.7\n1 0 obj <</Type/XRef>> endobj\nstartxref\n9\n%%EOF"),
-        SyntaxErrorKind::UnsupportedXrefStream
+        SyntaxErrorKind::InvalidXref
     );
 }
 

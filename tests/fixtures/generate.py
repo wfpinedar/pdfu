@@ -24,8 +24,21 @@ RUN_LENGTH_DATA = b"a" * 10 + b"bcdefg" + b"\x00" * 200
 FAKE_JPEG = b"\xff\xd8\xff\xd9"
 
 
+def runs_of(numbers):
+    """Agrupa números ordenados en tramos consecutivos (subsecciones xref)."""
+    runs, run = [], [numbers[0]]
+    for n in numbers[1:]:
+        if n == run[-1] + 1:
+            run.append(n)
+        else:
+            runs.append(run)
+            run = [n]
+    runs.append(run)
+    return runs
+
+
 class Writer:
-    """Escribe objetos y secciones xref clásicas, llevando la cuenta de offsets.
+    """Escribe objetos y secciones xref, llevando la cuenta de offsets.
 
     `junk` se antepone al archivo pero no cuenta para los offsets: simula un PDF
     válido al que se le añadió basura delante.
@@ -46,26 +59,34 @@ class Writer:
         body = b"<< /Length " + length + extra + b" >>\nstream\n" + data + b"\nendstream"
         self.obj(number, body)
 
-    def xref(self, trailer, with_free_head=True):
+    def objstm(self, number, objects):
+        """Object stream con `objects` (número -> cuerpo).
+
+        Devuelve las entradas de tipo 2 (número -> (stream, índice)).
+        """
+        header, body, compressed = [], b"", {}
+        for index, (n, data) in enumerate(objects.items()):
+            header.append(b"%d %d" % (n, len(body)))
+            body += data + b"\n"
+            compressed[n] = (number, index)
+        head = b" ".join(header) + b"\n"
+        extra = b" /Type /ObjStm /N %d /First %d /Filter /FlateDecode" % (len(objects), len(head))
+        self.stream(number, zlib_compress(head + body), extra=extra)
+        return compressed
+
+    def xref(self, trailer, with_free_head=True, free=()):
         offset = len(self.out)
         entries = dict(self.pending)
         if with_free_head:
             entries[0] = None
+        for n in free:
+            entries[n] = None
         self.out += b"xref\n"
-        numbers = sorted(entries)
-        runs, run = [], [numbers[0]]
-        for n in numbers[1:]:
-            if n == run[-1] + 1:
-                run.append(n)
-            else:
-                runs.append(run)
-                run = [n]
-        runs.append(run)
-        for run in runs:
+        for run in runs_of(sorted(entries)):
             self.out += b"%d %d\n" % (run[0], len(run))
             for n in run:
                 if entries[n] is None:
-                    self.out += b"0000000000 65535 f \n"
+                    self.out += b"0000000000 %05d f \n" % (65535 if n == 0 else 1)
                 else:
                     off, gen = entries[n]
                     self.out += b"%010d %05d n \n" % (off, gen)
@@ -74,6 +95,45 @@ class Writer:
         self.out += b"trailer\n<< " + trailer + b" >>\nstartxref\n%d\n%%%%EOF\n" % offset
         self.pending = {}
         self.last_xref = offset
+
+    def xref_stream(self, number, trailer, compressed=None, widths=(1, 2, 2),
+                    with_free_head=True, predictor=True):
+        """Sección xref en forma de xref stream (objeto `number`) con las
+        entradas pendientes, las comprimidas indicadas y la suya propia."""
+        offset = len(self.out)
+        entries = {n: (1, off, gen) for n, (off, gen) in self.pending.items()}
+        entries[number] = (1, offset, 0)
+        for n, (stream, index) in (compressed or {}).items():
+            entries[n] = (2, stream, index)
+        if with_free_head:
+            entries[0] = (0, 0, 65535)
+        if self.last_xref is not None:
+            trailer += b" /Prev %d" % self.last_xref
+        self.write_xref_stream(number, entries, trailer, widths, predictor)
+        self.out += b"startxref\n%d\n%%%%EOF\n" % offset
+        self.pending = {}
+        self.last_xref = offset
+
+    def write_xref_stream(self, number, entries, trailer, widths=(1, 2, 2), predictor=True):
+        """Escribe el objeto xref stream (sin startxref). Devuelve su offset."""
+        offset = len(self.out)
+        numbers = sorted(entries)
+        index = b" ".join(b"%d %d" % (run[0], len(run)) for run in runs_of(numbers))
+        rows = []
+        for n in numbers:
+            kind, second, third = entries[n]
+            assert widths[0] or kind == 1, "sin campo de tipo solo cabe el tipo 1"
+            row = kind.to_bytes(widths[0], "big") if widths[0] else b""
+            rows.append(row + second.to_bytes(widths[1], "big") + third.to_bytes(widths[2], "big"))
+        if predictor:
+            data = zlib_compress(png_up(rows))
+            parms = b" /DecodeParms << /Predictor 12 /Columns %d >>" % sum(widths)
+        else:
+            data, parms = zlib_compress(b"".join(rows)), b""
+        dictionary = b"<< /Type /XRef %s /W [%d %d %d] /Index [%s] /Filter /FlateDecode%s /Length %d >>" % (
+            trailer, *widths, index, parms, len(data))
+        self.out += b"%d 0 obj\n" % number + dictionary + b"\nstream\n" + data + b"\nendstream\nendobj\n"
+        return offset
 
     def save(self, name):
         (HERE / name).write_bytes(self.junk + bytes(self.out))
@@ -241,6 +301,41 @@ def main():
     w.stream(16, lzw, extra=b" /Filter /LZWDecode /DecodeParms << /EarlyChange 0 >>")
     w.xref(b"/Size 17 /Root 1 0 R")
     w.save("filters.pdf")
+
+    # PDF 1.5 con xref stream (Flate + PNG Up) y object stream; después, una
+    # actualización incremental con otro xref stream sin predictor, /W [0 2 1]
+    # e /Index disperso.
+    w = Writer(version=b"1.5")
+    w.obj(1, b"<< /Type /Catalog /Pages 2 0 R >>")
+    w.obj(2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+    w.obj(
+        3,
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+    )
+    w.stream(4, CONTENT)
+    compressed = w.objstm(6, {
+        5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        7: b"<< /Title (Xref stream) >>",
+    })
+    w.xref_stream(8, b"/Size 9 /Root 1 0 R /Info 7 0 R", compressed)
+    w.stream(4, b"BT /F1 24 Tf 72 720 Td (Editado) Tj ET")
+    w.xref_stream(9, b"/Size 10 /Root 1 0 R /Info 7 0 R", widths=(0, 2, 1),
+                  with_free_head=False, predictor=False)
+    w.save("xref-stream.pdf")
+
+    # Híbrido (§7.5.8.4): tabla clásica más un xref stream en /XRefStm con
+    # lo que un lector antiguo no debe ver: el objeto 6 (sin entrada en la
+    # tabla) y el 7, comprimido (libre en la tabla).
+    w = Writer(version=b"1.5")
+    one_page(w)
+    w.obj(6, b"<< /Producer (pdfu fixtures) >>")
+    hidden = {6: (1, *w.pending.pop(6))}
+    for n, (stream, index) in w.objstm(8, {7: b"<< /Title (Hibrido) >>"}).items():
+        hidden[n] = (2, stream, index)
+    stm = w.write_xref_stream(9, hidden, b"/Size 10")
+    w.xref(b"/Size 10 /Root 1 0 R /Info 7 0 R /XRefStm %d" % stm, free=[7])
+    w.save("hybrid.pdf")
 
 
 if __name__ == "__main__":
