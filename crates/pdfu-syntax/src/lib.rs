@@ -8,6 +8,8 @@
 //! Principios:
 //! - **Nunca entra en pánico** con entrada arbitraria: todo error es un
 //!   [`SyntaxError`] con el offset donde ocurrió (verificado con proptest y fuzzing).
+//! - **Recupera** archivos con la xref rota escaneando los objetos
+//!   ([`File::is_recovered`]).
 //! - **Sin `unsafe`** y sin dependencias en C.
 //! - **Perezoso:** [`File::parse`] solo lee la xref; cada objeto se analiza al pedirlo.
 //! - **Tolerante pero explícito:** acepta los desvíos habituales de PDFs
@@ -28,6 +30,7 @@ mod lexer;
 mod object;
 mod objstm;
 mod parser;
+mod recovery;
 mod serialize;
 mod xref;
 

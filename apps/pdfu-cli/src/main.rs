@@ -91,7 +91,11 @@ fn info(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
 
 fn open_file(path: &Path) -> anyhow::Result<File> {
     let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-    File::parse(bytes).with_context(|| format!("cannot parse {}", path.display()))
+    let file = File::parse(bytes).with_context(|| format!("cannot parse {}", path.display()))?;
+    if file.is_recovered() {
+        eprintln!("note: damaged cross-reference table, rebuilt by scanning the file");
+    }
+    Ok(file)
 }
 
 /// Objetos en uso de la xref (también los comprimidos en object streams),

@@ -9,10 +9,10 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 ## Dónde estamos
 
 > **Hito actual: M1, Capa sintáctica (🚧).** M0 cerrado con la CI en verde.
-> Entregas 1 a 4 de M1 hechas: ya se leen PDFs modernos de punta a punta
-> (xref clásica, xref streams, híbridos, object streams y filtros). Con 66
-> PDFs reales: 61 se leen enteros, 3 están cifrados (M2), 1 tiene la xref
-> rota y 1 no es un PDF. **Siguiente entrega:** recuperación de xref rotas.
+> Entregas 1 a 5 de M1 hechas: se leen PDFs modernos de punta a punta y se
+> recuperan los que tienen la xref rota. Con 66 PDFs reales: 62 se leen
+> enteros (uno de ellos reconstruido), 3 están cifrados (M2) y 1 no es un
+> PDF. **Siguiente entrega:** benchmarks y corpus externo, para cerrar M1.
 >
 > **Siguiente: M2, Modelo de documento.**
 >
@@ -98,9 +98,15 @@ carga perezosa. Ver [ADR 0002](docs/adr/0002-parser-propio.md).
 - [x] Tolerancia: índice incorrecto en la xref (se busca por número) y cabecera más corta que `/N`
 - [x] Ciclos a través de los filtros de un object stream detectados sin desbordar la pila
 
+**Entrega 5 ✅**
+- [x] Reconstrucción de la xref escaneando `n g obj` (sin mirar dentro de los streams) cuando `startxref` o la xref no sirven o falta `/Root`
+- [x] Trailer reconstruido con los `trailer` y los xref streams encontrados; si falta `/Root`, se busca el catálogo, también dentro de object streams
+- [x] Offsets incorrectos en una xref legible: cada objeto se busca en el escaneo
+- [x] `File::is_recovered` y aviso en la CLI. Caso real resuelto: `startxref` desplazado tras convertir finales de línea
+
 **Entregas siguientes**
-- [ ] Recuperación: reconstruir la xref escaneando `obj` si está rota (caso real: `startxref` desplazado tras convertir finales de línea)
 - [ ] Benchmarks con `criterion` (archivo de 1000 páginas, xref grande)
+- [ ] Endurecer costes ante entrada hostil: la búsqueda de `endstream` del parser es cuadrática si muchos streams no lo tienen (el escaneo de recuperación ya es lineal)
 - [ ] Corpus externo de regresión (pdf.js, PDFs rotos) con un script de descarga no versionado
 
 **Criterio de salida:** el 99 % o más del corpus se abre sin errores fatales y el fuzzing corre 15 minutos sin fallos.

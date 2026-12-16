@@ -3,15 +3,16 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::ops::Deref;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use crate::error::{SyntaxError, SyntaxErrorKind};
 use crate::filter::{DecodeLimits, Decoded, FilterStep, decode};
 use crate::header::{Header, Version, parse_header};
-use crate::object::{Dictionary, Object, ObjectId, Stream};
+use crate::object::{Dictionary, Name, Object, ObjectId, Stream};
 use crate::objstm::ObjectStream;
 use crate::parser::Parser;
-use crate::xref::{Xref, XrefEntry, find_startxref, read_xref_chain};
+use crate::recovery::{Scan, scan};
+use crate::xref::{CHAIN_KEYS, STREAM_KEYS, Xref, XrefEntry, find_startxref, read_xref_chain};
 
 /// Archivo PDF abierto a nivel sintáctico.
 ///
@@ -38,27 +39,172 @@ pub struct File {
     /// Object streams ya decodificados, por número: evita descomprimir el
     /// mismo stream una vez por cada objeto que contiene.
     object_streams: Mutex<HashMap<u32, Arc<ObjectStream>>>,
+    /// Escaneo de objetos del archivo, hecho solo si hace falta.
+    scan: OnceLock<Scan>,
+    /// La xref se reconstruyó escaneando el archivo.
+    recovered: bool,
 }
 
 impl File {
     /// Abre un PDF a partir de sus bytes.
     ///
+    /// Si `startxref` o la xref no se pueden leer, o el trailer no tiene
+    /// `/Root`, la xref se reconstruye escaneando el archivo (ver
+    /// [`File::is_recovered`]).
+    ///
     /// # Errors
     ///
-    /// Cabecera inválida, `startxref` ausente o xref ilegible.
+    /// Cabecera inválida, o xref ilegible y sin catálogo localizable al
+    /// escanear (se devuelve el error de la xref).
     pub fn parse(data: impl Into<Arc<[u8]>>) -> Result<Self, SyntaxError> {
         let data = data.into();
         let header = parse_header(&data)?;
-        let startxref = find_startxref(&data)?;
-        let (xref, trailer) = read_xref_chain(&data, startxref, header.offset)?;
-        Ok(Self {
+        let read = find_startxref(&data)
+            .and_then(|startxref| read_xref_chain(&data, startxref, header.offset));
+
+        match read {
+            Ok((xref, trailer)) if trailer.contains_key(b"Root") => {
+                Ok(Self::new(data, header, xref, trailer))
+            }
+            Ok((xref, trailer)) => {
+                tracing::warn!("trailer without /Root, rebuilding the cross-reference table");
+                Ok(Self::reconstruct(Arc::clone(&data), header)
+                    .unwrap_or_else(|| Self::new(data, header, xref, trailer)))
+            }
+            Err(error) => {
+                tracing::warn!(%error, "unreadable cross-reference table, rebuilding it");
+                Self::reconstruct(data, header).ok_or(error)
+            }
+        }
+    }
+
+    fn new(data: Arc<[u8]>, header: Header, xref: Xref, trailer: Dictionary) -> Self {
+        Self {
             data,
             header,
             xref,
             trailer,
             cache: Mutex::default(),
             object_streams: Mutex::default(),
+            scan: OnceLock::new(),
+            recovered: false,
+        }
+    }
+
+    /// Reconstruye la xref y el trailer escaneando el archivo. Devuelve
+    /// `None` si no encuentra un catálogo.
+    fn reconstruct(data: Arc<[u8]>, header: Header) -> Option<Self> {
+        let scan = scan(&data);
+        let mut xref = Xref::default();
+        xref.insert_if_absent(0, XrefEntry::Free);
+        for (&number, &(id, offset)) in &scan.objects {
+            xref.insert_if_absent(
+                number,
+                XrefEntry::InUse {
+                    offset,
+                    generation: id.generation,
+                },
+            );
+        }
+
+        // Candidatos a trailer: los diccionarios `trailer` y los xref streams.
+        let mut trailers: Vec<(usize, Dictionary)> = scan
+            .trailers
+            .iter()
+            .filter_map(|&pos| match Parser::at(&data, pos).parse_object() {
+                Ok(Object::Dictionary(dict)) => Some((pos, dict)),
+                _ => None,
+            })
+            .collect();
+        let objects: Vec<(ObjectId, usize)> = scan.objects.values().copied().collect();
+
+        let mut file = Self::new(data, header, xref, Dictionary::new());
+        file.recovered = true;
+        file.scan = OnceLock::from(scan);
+
+        // Los objetos comprimidos solo aparecen dentro de sus object streams.
+        let mut compressed = Vec::new();
+        for (id, offset) in objects {
+            let Some(stream) = file.get(id).ok().and_then(|o| o.as_stream().cloned()) else {
+                continue;
+            };
+            match stream
+                .dict
+                .get(b"Type")
+                .and_then(Object::as_name)
+                .map(Name::as_bytes)
+            {
+                Some(b"XRef") => trailers.push((offset, stream.dict)),
+                Some(b"ObjStm") if id.generation == 0 => {
+                    if let Ok(objstm) = file.object_stream(id.number, &mut Vec::new()) {
+                        compressed.extend(
+                            objstm
+                                .numbers()
+                                .filter(|&(number, _)| number > 0)
+                                .map(|(number, index)| (number, id.number, index)),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (number, stream, index) in compressed {
+            file.xref
+                .insert_if_absent(number, XrefEntry::Compressed { stream, index });
+        }
+
+        // Trailer: del más antiguo al más reciente; lo nuevo manda.
+        trailers.sort_by_key(|&(pos, _)| pos);
+        for (_, dict) in trailers {
+            for (key, value) in dict.iter() {
+                let key_bytes = key.as_bytes();
+                if !CHAIN_KEYS.contains(&key_bytes) && !STREAM_KEYS.contains(&key_bytes) {
+                    file.trailer.insert(key.clone(), value.clone());
+                }
+            }
+        }
+
+        if !file.is_catalog(file.trailer.get(b"Root")) {
+            let ids: Vec<ObjectId> = file.xref.iter().filter_map(entry_id).collect();
+            let catalog = ids
+                .into_iter()
+                .filter(|&id| file.is_catalog(Some(&Object::Reference(id))))
+                .last()?;
+            tracing::warn!(%catalog, "using a catalog found by scanning as /Root");
+            file.trailer
+                .insert(Name::from("Root"), Object::Reference(catalog));
+        }
+        let size = file
+            .xref
+            .iter()
+            .map(|(number, _)| number)
+            .max()
+            .unwrap_or(0);
+        file.trailer
+            .insert(Name::from("Size"), Object::Integer(i64::from(size) + 1));
+        Some(file)
+    }
+
+    /// `root` es una referencia a un catálogo (`/Type /Catalog` o `/Pages`).
+    fn is_catalog(&self, root: Option<&Object>) -> bool {
+        let Some(Object::Reference(id)) = root else {
+            return false;
+        };
+        self.get(*id).is_ok_and(|object| {
+            object.as_dict().is_some_and(|dict| {
+                dict.get(b"Type")
+                    .and_then(Object::as_name)
+                    .is_some_and(|name| name.as_bytes() == b"Catalog")
+                    || dict.contains_key(b"Pages")
+            })
         })
+    }
+
+    /// La xref se reconstruyó escaneando el archivo, porque la original no
+    /// se podía leer o no tenía `/Root`. Los offsets de la xref son entonces
+    /// los encontrados al escanear.
+    pub fn is_recovered(&self) -> bool {
+        self.recovered
     }
 
     /// Cabecera del archivo.
@@ -247,7 +393,9 @@ impl File {
             }
             stack.push(id);
             let parsed = match entry {
-                Some(XrefEntry::InUse { offset, .. }) => self.parse_object_at(id, offset, stack),
+                Some(XrefEntry::InUse { offset, .. }) => self
+                    .parse_object_at(id, offset, stack)
+                    .or_else(|error| self.parse_rescanned(id, offset, stack).ok_or(error)),
                 Some(XrefEntry::Compressed { stream, index }) => self
                     .object_stream(stream, stack)
                     .and_then(|objstm| objstm.object(id.number, index)),
@@ -261,6 +409,24 @@ impl File {
 
         let object = Arc::new(object);
         Ok(Arc::clone(self.cache().entry(id).or_insert(object)))
+    }
+
+    /// Último recurso para un objeto cuyo offset en la xref no sirve: buscarlo
+    /// en el escaneo del archivo (se hace una sola vez, al primer fallo).
+    fn parse_rescanned(
+        &self,
+        id: ObjectId,
+        offset: usize,
+        stack: &mut Vec<ObjectId>,
+    ) -> Option<Object> {
+        let found = self
+            .scan
+            .get_or_init(|| scan(&self.data))
+            .offset_of(id)
+            .filter(|&found| found != offset)?;
+        let object = self.parse_indirect_at(id, found, stack).ok()?;
+        tracing::warn!(%id, xref_offset = offset, found, "object found by scanning the file");
+        Some(object)
     }
 
     /// Object stream `number`, decodificado y cacheado.
@@ -379,12 +545,22 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Identificador de una entrada en uso o comprimida de la xref.
+fn entry_id((number, entry): (u32, XrefEntry)) -> Option<ObjectId> {
+    match entry {
+        XrefEntry::InUse { generation, .. } => Some(ObjectId::new(number, generation)),
+        XrefEntry::Compressed { .. } => Some(ObjectId::new(number, 0)),
+        XrefEntry::Free => None,
+    }
+}
+
 impl fmt::Debug for File {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("File")
             .field("version", &self.header.version)
             .field("byte_len", &self.data.len())
             .field("xref_entries", &self.xref.len())
+            .field("recovered", &self.recovered)
             .finish_non_exhaustive()
     }
 }

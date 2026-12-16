@@ -62,14 +62,19 @@ impl Xref {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    /// Añade una entrada si el número no tenía ninguna.
+    pub(crate) fn insert_if_absent(&mut self, number: u32, entry: XrefEntry) {
+        self.entries.entry(number).or_insert(entry);
+    }
 }
 
 /// Claves del trailer que describen la cadena y no se heredan al fusionar.
-const CHAIN_KEYS: [&[u8]; 2] = [b"Prev", b"XRefStm"];
+pub(crate) const CHAIN_KEYS: [&[u8]; 2] = [b"Prev", b"XRefStm"];
 
 /// Claves del diccionario de un xref stream que describen el stream y no
 /// forman parte del trailer.
-const STREAM_KEYS: [&[u8]; 10] = [
+pub(crate) const STREAM_KEYS: [&[u8]; 10] = [
     b"Type",
     b"Length",
     b"Filter",

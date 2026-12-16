@@ -139,6 +139,11 @@ class Writer:
     def save(self, name):
         (HERE / name).write_bytes(self.junk + bytes(self.out))
 
+    def break_startxref(self):
+        """Hace que el último startxref apunte fuera del archivo."""
+        at = self.out.rindex(b"startxref\n")
+        self.out = self.out[:at] + b"startxref\n99999999\n%%EOF\n"
+
 
 def zlib_compress(data):
     # Nivel fijo para que la salida sea la misma en cada ejecución.
@@ -364,6 +369,52 @@ def main():
     w.obj(7, b"<< /Title (v2) >>")
     w.xref_stream(9, b"/Size 15 /Root 1 0 R /Info 7 0 R", with_free_head=False)
     w.save("object-streams.pdf")
+
+    # --- Recuperación: archivos dañados (ver README.md) ---
+
+    # Sin xref, sin trailer y sin startxref: solo objetos.
+    w = Writer()
+    one_page(w)
+    w.out += b"%%EOF\n"
+    w.save("no-xref.pdf")
+
+    # Actualización incremental con el último startxref fuera del archivo.
+    w = Writer()
+    one_page(w)
+    w.xref(b"/Size 6 /Root 1 0 R")
+    w.stream(4, b"BT /F1 24 Tf 72 720 Td (Editado) Tj ET")
+    w.obj(6, b"<< /Title (Incremental) >>")
+    w.xref(b"/Size 7 /Root 1 0 R /Info 6 0 R", with_free_head=False)
+    w.break_startxref()
+    w.save("broken-incremental.pdf")
+
+    # Xref legible pero con todos los offsets desplazados: se inserta una
+    # línea tras la cabecera y solo se corrige startxref.
+    w = Writer()
+    one_page(w)
+    w.xref(b"/Size 6 /Root 1 0 R")
+    inserted = b"% linea insertada\n"
+    at = len(b"%PDF-1.7\n" + BINARY_COMMENT)
+    out = w.out[:at] + inserted + w.out[at:]
+    xref_at = out.rindex(b"\nxref\n") + 1
+    out = out[: out.rindex(b"startxref\n")] + b"startxref\n%d\n%%%%EOF\n" % xref_at
+    (HERE / "shifted-offsets.pdf").write_bytes(bytes(out))
+
+    # PDF moderno roto: catálogo dentro de un object stream, startxref fuera
+    # del archivo y un xref stream sin /Root (solo aporta /Info).
+    w = Writer(version=b"1.5")
+    w.stream(4, CONTENT)
+    compressed = w.objstm(6, {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+           b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        8: b"<< /Title (Recuperado) >>",
+    })
+    w.xref_stream(7, b"/Size 9 /Info 8 0 R", compressed)
+    w.break_startxref()
+    w.save("broken-objstm.pdf")
 
 
 if __name__ == "__main__":

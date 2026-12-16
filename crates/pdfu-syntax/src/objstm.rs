@@ -67,6 +67,14 @@ impl ObjectStream {
         Ok(Self { id, data, entries })
     }
 
+    /// Números de objeto de la cabecera, con su posición.
+    pub(crate) fn numbers(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.entries
+            .iter()
+            .zip(0u32..)
+            .map(|(&(number, _), index)| (number, index))
+    }
+
     /// Objeto `number`, que según la xref está en la posición `index`.
     ///
     /// Si en esa posición hay otro número, se busca por número (algunos

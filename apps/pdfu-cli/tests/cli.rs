@@ -198,3 +198,18 @@ fn objects_reads_compressed_objects() {
         "stdout: {stdout}"
     );
 }
+
+#[test]
+fn objects_notes_rebuilt_cross_reference_tables() {
+    let output = pdfu(&[
+        "objects".as_ref(),
+        fixture("broken-incremental.pdf").as_os_str(),
+    ]);
+
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("rebuilt by scanning"), "stderr: {stderr}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    // Objeto 4 de la actualización incremental (38 bytes), no el original.
+    assert!(stdout.contains("stream[38 bytes]"), "stdout: {stdout}");
+}

@@ -25,6 +25,9 @@ el proyecto sigue [SemVer](https://semver.org/lang/es/).
 - Fixtures `xref-stream.pdf` e `hybrid.pdf`.
 - M1 (entrega 4): object streams. `File::get` lee los objetos comprimidos; los object streams decodificados se cachean.
 - Fixture `object-streams.pdf`.
+- M1 (entrega 5): recuperación de xref rotas. `File::parse` reconstruye la xref y el trailer escaneando el archivo; los objetos con offset incorrecto se buscan en el escaneo. `File::is_recovered`.
+- La CLI avisa cuando la xref se reconstruyó.
+- Fixtures `no-xref.pdf`, `broken-incremental.pdf`, `shifted-offsets.pdf` y `broken-objstm.pdf`.
 
 ### Cambiado
 - `SyntaxErrorKind::UnsupportedXrefStream` desaparece; nuevo `InvalidObjectStream`.
