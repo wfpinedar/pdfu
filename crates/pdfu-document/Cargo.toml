@@ -1,0 +1,15 @@
+[package]
+name = "pdfu-document"
+description = "Modelo de documento PDF: catálogo, páginas, metadatos (sobre pdfu-syntax)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+pdfu-syntax.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

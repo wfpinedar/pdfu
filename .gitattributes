@@ -1,0 +1,3 @@
+* text=auto eol=lf
+# Los PDF son binarios: offsets de xref dependen de cada byte.
+*.pdf binary

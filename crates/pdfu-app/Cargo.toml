@@ -1,0 +1,13 @@
+[package]
+name = "pdfu-app"
+description = "Núcleo de la aplicación: estado, acciones y efectos, independiente de la GUI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+pdfu-document.workspace = true
+
+[lints]
+workspace = true

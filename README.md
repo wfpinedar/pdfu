@@ -1,0 +1,43 @@
+# pdfu
+
+Utilidad PDF de escritorio (ver, organizar, anotar, rellenar, firmar…) escrita
+en **Rust puro**: Rápida, segura en memoria y pensada primero para **Linux** algún dia multiplataforma.
+
+> **Estado:** hito M0 (fundaciones). Por ahora abre un PDF y muestra su versión.
+> Progreso detallado en [ROADMAP.md](ROADMAP.md).
+
+## Estructura
+
+```text
+crates/
+  pdfu-syntax/     bytes → objetos PDF (parser propio)
+  pdfu-document/   documento: páginas, metadatos
+  pdfu-render/     puerto de renderizado (trait PageRenderer)
+  pdfu-app/        núcleo de la app: estado, acciones y efectos (sin GUI)
+apps/
+  pdfu-cli/        binario `pdfu`
+  pdfu-gui/        aplicación de escritorio (iced)
+tests/fixtures/    PDFs de prueba compartidos
+fuzz/              fuzz targets (cargo-fuzz)
+docs/              arquitectura y decisiones (ADR)
+```
+
+## Requisitos
+
+- Rust 1.92 o superior (`rustup update stable`).
+- Linux: nada más (X11 o Wayland). El diálogo de archivos usa el portal XDG.
+
+## Uso
+
+```sh
+cargo run -p pdfu-gui                          # aplicación de escritorio
+cargo run -p pdfu-cli -- info archivo.pdf      # CLI
+scripts/check.sh                               # comprobaciones de la CI en local
+```
+
+## Documentación
+
+- [Hoja de ruta e hitos](ROADMAP.md)
+- [Arquitectura](docs/architecture.md)
+- [Decisiones (ADR)](docs/adr/)
+- [Guía de contribución](CONTRIBUTING.md)

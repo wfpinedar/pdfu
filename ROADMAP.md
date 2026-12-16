@@ -1,0 +1,223 @@
+# Hoja de ruta
+
+Seguimiento de hitos de **pdfu**. Se abordan en orden; cada uno termina con
+algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
+[CONTRIBUTING.md](CONTRIBUTING.md#definition-of-done).
+
+**Leyenda:** ✅ hecho · 🚧 en curso · ⏳ pendiente · 🔀 decisión pendiente
+
+## Dónde estamos
+
+> **Hito actual: M0, Fundaciones (🚧).** El esqueleto compila, pasa clippy y
+> pruebas en Windows y Linux. Falta publicar el repositorio y ver la CI en verde.
+>
+> **Siguiente: M1, Capa sintáctica.**
+>
+> _Última actualización: 2026-12-15_
+
+| Hito | Nombre | Estado | Versión |
+|---|---|---|---|
+| M0 | Fundaciones | 🚧 | |
+| M1 | Capa sintáctica (parser propio) | ⏳ | |
+| M2 | Modelo de documento | ⏳ | |
+| M3 | Renderizado v1 | ⏳ 🔀 | |
+| M4 | Visor en la GUI | ⏳ | |
+| M5 | Texto: extracción, búsqueda y selección | ⏳ | |
+| M6 | Distribución Linux | ⏳ | **v0.1 "Visor"** |
+| M7 | Escritura y guardado | ⏳ | |
+| M8 | Operaciones de páginas | ⏳ | **v0.2 "Organizar"** |
+| M9 | Anotaciones | ⏳ | |
+| M10 | Formularios AcroForm | ⏳ | **v0.3 "Anotar"** |
+| M11 | Seguridad: cifrado y contraseñas | ⏳ | |
+| M12 | Optimización y compresión | ⏳ | **v0.4** |
+| M13 | OCR | ⏳ | |
+| M14 | Redacción segura | ⏳ | |
+| M15 | Firmas digitales | ⏳ | **v0.5** |
+| M16 | Edición de contenido | ⏳ | |
+| M17 | Conversiones | ⏳ | |
+| M18 | Windows y macOS | ⏳ | **v1.0** |
+
+---
+
+## M0 · Fundaciones 🚧
+
+**Objetivo:** un workspace con arquitectura, calidad y pruebas listas para crecer.
+
+- [x] Workspace Cargo en capas: `pdfu-syntax`, `pdfu-document`, `pdfu-render`, `pdfu-app`, `pdfu-cli`, `pdfu-gui`
+- [x] Lints del workspace: `unsafe_code = forbid`, clippy pedantic, `unwrap_used`
+- [x] `rustfmt`, `.editorconfig`, `.gitattributes` (PDFs binarios)
+- [x] `cargo-deny`: solo licencias permisivas y bloqueo de PDFium, MuPDF y Poppler
+- [x] CI (GitHub Actions, Linux): fmt, clippy, tests, docs, deny y fuzzing
+- [x] Lectura de la cabecera `%PDF-x.y`, con pruebas unitarias, proptest y fuzz target
+- [x] `pdfu info <archivo>` (CLI) con pruebas de extremo a extremo
+- [x] GUI iced: abrir un PDF y mostrar versión y tamaño (núcleo `pdfu-app` probado sin ventana)
+- [x] Documentación: arquitectura, ADR 0001–0005, guía de contribución
+- [ ] Crear el repositorio remoto y ver la CI en verde
+- [ ] Primera ejecución del fuzzing en CI
+
+**Criterio de salida:** CI en verde en `main`.
+
+## M1 · Capa sintáctica (parser propio) ⏳
+
+**Objetivo:** leer cualquier PDF real a nivel de objetos, sin pánicos y con
+carga perezosa. Ver [ADR 0002](docs/adr/0002-parser-propio.md).
+
+- [ ] Lexer: tokens, espacios y comentarios (§7.2)
+- [ ] Objetos: null, booleano, entero, real, string literal y hex, name (con `#xx`), array, diccionario, stream, referencia
+- [ ] Objetos indirectos `n g obj … endobj`
+- [ ] Localizar `startxref` y leer el trailer
+- [ ] Tabla xref clásica y xref streams (PDF 1.5)
+- [ ] Object streams (`/Type /ObjStm`)
+- [ ] Actualizaciones incrementales: cadena `/Prev` y archivos híbridos
+- [ ] Filtros: Flate, LZW (con predictores PNG/TIFF), ASCIIHex, ASCII85 y RunLength. DCT, JPX y JBIG2 se pasan sin decodificar
+- [ ] Recuperación: reconstruir la xref escaneando `obj` si está rota
+- [ ] Resolución perezosa de objetos con caché y detección de ciclos
+- [ ] Un fuzz target por parser y un corpus semilla
+- [ ] Benchmarks con `criterion` (archivo de 1000 páginas, xref grande)
+- [ ] Corpus externo de regresión (pdf.js, PDFs rotos) con un script de descarga no versionado
+- [ ] `pdfu objects <archivo>`: volcado de objetos para depurar
+
+**Criterio de salida:** el 99 % o más del corpus se abre sin errores fatales y el fuzzing corre 15 minutos sin fallos.
+
+## M2 · Modelo de documento ⏳
+
+**Objetivo:** ver un PDF como documento: páginas, metadatos y estructura.
+
+- [ ] Catálogo y árbol de páginas, con herencia de `Resources`, `MediaBox`, `CropBox` y `Rotate`
+- [ ] Número de páginas y geometría de cada una
+- [ ] Metadatos: diccionario Info y XMP básico
+- [ ] Marcadores (outline), destinos y árboles de nombres
+- [ ] Descifrado de solo lectura (Standard Security Handler: RC4 y AES-128/256 con RustCrypto). Muchos PDFs reales usan contraseña vacía
+- [ ] `pdfu info` ampliado: páginas, metadatos y marcadores (salida de texto y `--json`)
+
+**Criterio de salida:** número de páginas y metadatos correctos en todo el corpus.
+
+## M3 · Renderizado v1 ⏳ 🔀
+
+**Objetivo:** convertir páginas en píxeles con buena fidelidad.
+
+🔀 **Decisión al empezar (ADR nuevo).** El renderizador va detrás del puerto `PageRenderer` ([ADR 0004](docs/adr/0004-capas-y-puertos.md)):
+- **a) Motor propio** sobre nuestro parser: intérprete del content stream, `tiny-skia` para rasterizar, `skrifa` para fuentes y `zune-jpeg` para imágenes. Control total, pero meses de trabajo.
+- **b) Adaptador de `hayro`** (Rust puro, MIT/Apache): visor rápido ya; se puede reemplazar después sin tocar la GUI.
+
+Entregables:
+- [ ] Intérprete del content stream: estado gráfico, caminos, recortes y colores (Device, ICC básico)
+- [ ] Texto: fuentes Type1, TrueType, CFF y Type3; codificaciones y CMaps
+- [ ] Imágenes: inline y XObject, máscaras, JPEG
+- [ ] Transparencia y modos de fusión básicos
+- [ ] Render por tiles, a escala arbitraria
+- [ ] Pruebas de regresión visual: PNG de referencia con tolerancia
+- [ ] `pdfu render <archivo> --page N --dpi D -o salida.png`
+
+**Criterio de salida:** las páginas del corpus de regresión visual coinciden con la referencia dentro de la tolerancia.
+
+## M4 · Visor en la GUI ⏳
+
+**Objetivo:** un visor fluido para el uso diario.
+
+- [ ] Scroll continuo con virtualización (solo se renderizan las páginas visibles)
+- [ ] Hilo o pool de render con cancelación y prioridades, más caché LRU de tiles con límite de memoria
+- [ ] Zoom (ajustar al ancho o a la página, porcentajes) y rotación de la vista
+- [ ] Panel de miniaturas y panel de marcadores
+- [ ] Atajos de teclado (Ctrl+O, Ctrl+±, Inicio/Fin, etc.) y archivos recientes
+- [ ] Abrir un archivo desde la línea de comandos y arrastrando y soltando
+- [ ] Objetivos de rendimiento medidos: primera página en menos de 200 ms y scroll a 60 fps en un PDF de 1000 páginas
+
+## M5 · Texto: extracción, búsqueda y selección ⏳
+
+- [ ] Extracción de texto con posiciones (ToUnicode, codificaciones estándar)
+- [ ] Orden de lectura básico (líneas y bloques)
+- [ ] Búsqueda con resaltado y navegación entre resultados
+- [ ] Selección y copia al portapapeles
+- [ ] `pdfu text <archivo>`
+
+## M6 · Distribución Linux → v0.1 "Visor" ⏳
+
+- [ ] Workflow de release: binarios versionados y `CHANGELOG`
+- [ ] Paquetes Flatpak (Flathub), AppImage y `.deb`
+- [ ] Integración con el escritorio: `.desktop`, tipo MIME, iconos y miniaturizador de PDFs
+- [ ] Informe de errores: logs con `tracing` a archivo y panic hook
+
+## M7 · Escritura y guardado ⏳
+
+- [ ] Serializador de objetos y xref (clásica y stream)
+- [ ] Guardado completo con renumeración y eliminación de objetos huérfanos
+- [ ] Guardado incremental (añade al final sin reescribir el archivo)
+- [ ] Pruebas de ida y vuelta: abrir, guardar y reabrir da el mismo modelo, también en el corpus
+
+## M8 · Operaciones de páginas → v0.2 "Organizar" ⏳
+
+- [ ] Unir, dividir, extraer, borrar, reordenar, rotar e insertar páginas en blanco
+- [ ] Imágenes → PDF
+- [ ] CLI (`pdfu merge`, `split`, `rotate`…) y procesamiento por lotes
+- [ ] GUI: reordenar miniaturas arrastrando y soltando
+- [ ] Deshacer y rehacer (patrón *command* en `pdfu-app`)
+
+## M9 · Anotaciones ⏳
+
+- [ ] Renderizar anotaciones existentes (appearance streams)
+- [ ] Crear: resaltado, subrayado, tachado, notas, tinta, formas y texto libre
+- [ ] Generar appearance streams y editar o borrar anotaciones
+
+## M10 · Formularios AcroForm → v0.3 "Anotar" ⏳
+
+- [ ] Leer campos: texto, casillas, radio, listas y combos
+- [ ] Rellenar y regenerar apariencias
+- [ ] Aplanar formularios
+- [ ] Fuera de alcance: XFA y JavaScript
+
+## M11 · Seguridad: cifrado y contraseñas ⏳
+
+- [ ] Cifrar al guardar (AES-256) y gestionar permisos
+- [ ] Quitar la contraseña conocida
+
+## M12 · Optimización y compresión → v0.4 ⏳
+
+- [ ] Recomprimir imágenes (`image`, `jpeg-encoder`)
+- [ ] Deduplicar objetos y eliminar los no usados
+- [ ] Subconjuntos de fuentes (`subsetter`)
+- [ ] Object streams y linearización (opcional)
+
+## M13 · OCR ⏳
+
+- [ ] OCR en Rust puro (`ocrs` / `rten`): capa de texto invisible bajo la imagen
+- [ ] Detección de páginas escaneadas y procesamiento por lotes
+
+## M14 · Redacción segura ⏳
+
+- [ ] Eliminar de verdad el texto, los vectores y los píxeles de imagen dentro de un área (no solo taparlos)
+- [ ] Buscar y redactar
+- [ ] Verificación: el texto redactado no se puede extraer
+
+## M15 · Firmas digitales → v0.5 ⏳
+
+- [ ] Verificar firmas PAdES (`cms`, `x509-cert`)
+- [ ] Firmar con un certificado PKCS#12 y añadir un sello de tiempo (TSA)
+
+## M16 · Edición de contenido ⏳
+
+- [ ] Editar texto existente (por línea y bloque, con reflujo limitado)
+- [ ] Insertar, mover y reemplazar imágenes
+- [ ] Añadir texto nuevo con fuentes incrustadas
+
+## M17 · Conversiones ⏳
+
+- [ ] PDF → imágenes, texto y Markdown
+- [ ] PDF → DOCX (investigación: es el problema más difícil del producto)
+- [ ] PDF/A: validar y convertir
+
+## M18 · Windows y macOS → v1.0 ⏳
+
+- [ ] CI con matriz de los tres sistemas
+- [ ] Firma de código: Authenticode en Windows y notarización en macOS
+- [ ] Instaladores MSI y dmg, y actualizaciones automáticas
+
+---
+
+## Transversal (en todos los hitos)
+
+- **Rendimiento:** benchmarks en CI para detectar regresiones a partir de M1.
+- **Seguridad:** los PDFs son entrada hostil. Fuzzing de cada parser, límites de memoria y recursión, sin `unsafe`.
+- **Accesibilidad:** seguir el soporte de AccessKit en iced; navegación completa por teclado.
+- **Internacionalización:** extraer los textos de la UI a Fluent (`fluent-rs`) antes de v0.1.
+- **Cobertura:** `cargo-llvm-cov` en CI a partir de M1, con un objetivo de 80 % o más en `pdfu-syntax`.

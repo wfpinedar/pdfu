@@ -1,0 +1,66 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/pdfu-syntax",
+    "crates/pdfu-document",
+    "crates/pdfu-render",
+    "crates/pdfu-app",
+    "apps/pdfu-cli",
+    "apps/pdfu-gui",
+]
+# Los fuzz targets requieren nightly + cargo-fuzz; se compilan aparte.
+exclude = ["fuzz"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+repository = ""
+
+[workspace.dependencies]
+# --- Crates internos ---
+pdfu-syntax = { path = "crates/pdfu-syntax" }
+pdfu-document = { path = "crates/pdfu-document" }
+pdfu-render = { path = "crates/pdfu-render" }
+pdfu-app = { path = "crates/pdfu-app" }
+
+# --- Externos (solo Rust puro; ver docs/adr/0001) ---
+anyhow = "1.0"
+clap = { version = "4.6", features = ["derive"] }
+iced = "0.14"
+rfd = "0.18"
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# --- Solo pruebas ---
+proptest = "1.12"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Excepciones razonadas al grupo pedantic:
+module_name_repetitions = "allow" # p. ej. `syntax::SyntaxError` es legible
+must_use_candidate = "allow"      # demasiado ruidoso en esta fase
+# Restricciones explícitas:
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"              # en código de producción usar `?` o `expect` con motivo
+print_stdout = "warn"             # la CLI lo permite localmente
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# Las pruebas de parsers con proptest/fuzz son mucho más rápidas optimizadas.
+[profile.test]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

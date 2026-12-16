@@ -1,0 +1,22 @@
+[package]
+name = "pdfu-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+pdfu-syntax = { path = "../crates/pdfu-syntax" }
+
+# Crate independiente del workspace principal (necesita nightly).
+[workspace]
+
+[[bin]]
+name = "parse_header"
+path = "fuzz_targets/parse_header.rs"
+test = false
+doc = false
+bench = false
