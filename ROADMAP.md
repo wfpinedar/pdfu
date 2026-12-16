@@ -8,12 +8,13 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 
 ## Dónde estamos
 
-> **Hito actual: M0, Fundaciones (🚧).** El esqueleto compila, pasa clippy y
-> pruebas en Windows y Linux. Falta publicar el repositorio y ver la CI en verde.
+> **Hito actual: M0, Fundaciones (🚧).** El repositorio ya está publicado. El job
+> de fuzzing de la CI falló (target musl); está corregido y validado en local
+> (4,2 M de entradas sin fallos). Falta subir la corrección y ver la CI en verde.
 >
 > **Siguiente: M1, Capa sintáctica.**
 >
-> _Última actualización: 2026-12-15_
+> _Última actualización: 2026-12-16_
 
 | Hito | Nombre | Estado | Versión |
 |---|---|---|---|
@@ -52,8 +53,9 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 - [x] `pdfu info <archivo>` (CLI) con pruebas de extremo a extremo
 - [x] GUI iced: abrir un PDF y mostrar versión y tamaño (núcleo `pdfu-app` probado sin ventana)
 - [x] Documentación: arquitectura, ADR 0001–0005, guía de contribución
-- [ ] Crear el repositorio remoto y ver la CI en verde
-- [ ] Primera ejecución del fuzzing en CI
+- [x] Crear el repositorio remoto
+- [x] Corregir el job de fuzzing (target musl del `cargo-fuzz` precompilado)
+- [ ] Ver la CI en verde en `main`, incluido el fuzzing
 
 **Criterio de salida:** CI en verde en `main`.
 
