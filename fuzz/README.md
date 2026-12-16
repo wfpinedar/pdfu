@@ -13,7 +13,8 @@ cargo +nightly fuzz run parse_header -- -max_total_time=60
 |---|---|
 | `parse_header` | Cabecera `%PDF-x.y` |
 | `parse_object` | Lexer y parser; ida y vuelta `Display` → parse |
-| `parse_file` | `File::parse` y resolución de todos los objetos (semilla: `tests/fixtures/*.pdf`) |
+| `parse_file` | `File::parse`, resolución de todos los objetos y decodificación de sus streams (semilla: `tests/fixtures/*.pdf`) |
+| `decode_filters` | Cada filtro (Flate, LZW, ASCIIHex, ASCII85, RunLength) con parámetros de predictor variados |
 
 Si `cargo fuzz` intenta compilar para `*-musl` (binarios precompilados),
 añade `--target x86_64-unknown-linux-gnu`.

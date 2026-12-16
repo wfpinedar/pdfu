@@ -1,6 +1,8 @@
 //! Propiedades del lexer, el parser y `File` sobre entradas generadas al azar.
 
-use pdfu_syntax::{Dictionary, File, Lexer, Name, Object, ObjectId, Parser, PdfString};
+use pdfu_syntax::{
+    DecodeLimits, Dictionary, File, Lexer, Name, Object, ObjectId, Parser, PdfString,
+};
 use proptest::collection::{btree_map, vec};
 use proptest::prelude::*;
 
@@ -90,7 +92,11 @@ proptest! {
         if let Ok(file) = File::parse(pdf) {
             let numbers: Vec<_> = file.xref().iter().map(|(n, _)| n).collect();
             for number in numbers {
-                let _ = file.get(ObjectId::new(number, 0));
+                if let Ok(object) = file.get(ObjectId::new(number, 0))
+                    && let Some(stream) = object.as_stream()
+                {
+                    let _ = file.decode_stream_with(stream, DecodeLimits::new(1 << 16));
+                }
             }
         }
     }

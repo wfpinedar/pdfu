@@ -6,6 +6,7 @@ use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::error::{SyntaxError, SyntaxErrorKind};
+use crate::filter::{DecodeLimits, Decoded, FilterStep, decode};
 use crate::header::{Header, Version, parse_header};
 use crate::object::{Dictionary, Object, ObjectId, Stream};
 use crate::parser::Parser;
@@ -85,6 +86,83 @@ impl File {
     /// Devuelve `None` si el rango no pertenece a este archivo.
     pub fn raw_stream_data(&self, stream: &Stream) -> Option<&[u8]> {
         self.data.get(stream.raw_range())
+    }
+
+    /// Datos de un stream de este archivo tras aplicar `/Filter` y
+    /// `/DecodeParms`, con los límites por defecto.
+    ///
+    /// La cadena se detiene en los códecs de imagen (ver [`Decoded::remaining`]).
+    /// No descifra: los archivos cifrados llegan en M2.
+    ///
+    /// # Errors
+    ///
+    /// El stream no pertenece a este archivo, sus entradas de filtro no se
+    /// pueden leer o los datos no se pueden decodificar
+    /// ([`SyntaxErrorKind::Filter`], con el offset del inicio de los datos).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), pdfu_syntax::SyntaxError> {
+    /// # let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/filters.pdf")).unwrap();
+    /// let file = pdfu_syntax::File::parse(bytes)?;
+    /// let contents = file.get(pdfu_syntax::ObjectId::new(4, 0))?;
+    /// let decoded = file.decode_stream(contents.as_stream().unwrap())?;
+    /// assert!(decoded.data.starts_with(b"BT"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn decode_stream(&self, stream: &Stream) -> Result<Decoded<'_>, SyntaxError> {
+        self.decode_stream_with(stream, DecodeLimits::default())
+    }
+
+    /// Como [`File::decode_stream`], con límites propios.
+    ///
+    /// # Errors
+    ///
+    /// Los de [`File::decode_stream`].
+    pub fn decode_stream_with(
+        &self,
+        stream: &Stream,
+        limits: DecodeLimits,
+    ) -> Result<Decoded<'_>, SyntaxError> {
+        let offset = stream.raw_range().start;
+        let raw = self
+            .raw_stream_data(stream)
+            .ok_or_else(|| SyntaxError::new(SyntaxErrorKind::UnexpectedEof, offset))?;
+        let filter = self.resolve_filter_entry(stream.dict.get(b"Filter"))?;
+        let params = self.resolve_filter_entry(stream.dict.get(b"DecodeParms"))?;
+
+        let filter_error = |error| SyntaxError::new(SyntaxErrorKind::Filter(error), offset);
+        let steps = FilterStep::chain(filter.as_ref(), params.as_ref()).map_err(filter_error)?;
+        decode(raw, &steps, limits).map_err(filter_error)
+    }
+
+    /// Deja sin referencias una entrada `/Filter` o `/DecodeParms`: el valor,
+    /// los elementos de un array y los valores de los diccionarios.
+    fn resolve_filter_entry(&self, entry: Option<&Object>) -> Result<Option<Object>, SyntaxError> {
+        entry.map(|entry| self.resolve_nested(entry, 2)).transpose()
+    }
+
+    fn resolve_nested(&self, object: &Object, depth: u8) -> Result<Object, SyntaxError> {
+        let resolved = self.resolve(object)?;
+        let Some(depth) = depth.checked_sub(1) else {
+            return Ok(Object::clone(&resolved));
+        };
+        Ok(match &*resolved {
+            Object::Array(items) => Object::Array(
+                items
+                    .iter()
+                    .map(|item| self.resolve_nested(item, depth))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Object::Dictionary(dict) => Object::Dictionary(
+                dict.iter()
+                    .map(|(key, value)| Ok((key.clone(), self.resolve_nested(value, depth)?)))
+                    .collect::<Result<_, SyntaxError>>()?,
+            ),
+            other => other.clone(),
+        })
     }
 
     /// Objeto indirecto, leído bajo demanda y cacheado.

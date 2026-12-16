@@ -34,3 +34,10 @@ path = "fuzz_targets/parse_file.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "decode_filters"
+path = "fuzz_targets/decode_filters.rs"
+test = false
+doc = false
+bench = false

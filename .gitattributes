@@ -1,3 +1,4 @@
 * text=auto eol=lf
-# Los PDF son binarios: offsets de xref dependen de cada byte.
+# Los PDF y los vectores de prueba son binarios: cada byte cuenta.
 *.pdf binary
+*.bin binary

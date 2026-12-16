@@ -1,3 +1,4 @@
+use crate::filter::FilterError;
 use crate::object::ObjectId;
 
 /// Error sintáctico con la posición (offset en bytes) donde se detectó.
@@ -102,4 +103,10 @@ pub enum SyntaxErrorKind {
     /// Un objeto depende de sí mismo para poder leerse (p. ej. `/Length` circular).
     #[error("reference cycle through object {0}")]
     ReferenceCycle(ObjectId),
+
+    // --- Streams ---
+    /// No se pudieron aplicar los filtros de un stream. El offset es el del
+    /// inicio de sus datos.
+    #[error("cannot decode stream: {0}")]
+    Filter(FilterError),
 }

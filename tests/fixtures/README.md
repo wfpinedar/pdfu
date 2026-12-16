@@ -5,8 +5,12 @@ editan a mano**: los genera [`generate.py`](generate.py), que calcula los
 offsets de la xref (`.gitattributes` marca los PDF como binarios).
 
 ```sh
-python tests/fixtures/generate.py   # regenera todos; deben salir idénticos
+python tests/fixtures/generate.py   # regenera todos los PDF
 ```
+
+Los PDF sin compresión salen idénticos byte a byte. Los que usan zlib
+pueden cambiar si cambia la versión de zlib de Python (siguen siendo
+válidos): los versionados en git son la referencia.
 
 | Archivo | Caso que ejercita |
 |---|---|
@@ -15,6 +19,8 @@ python tests/fixtures/generate.py   # regenera todos; deben salir idénticos
 | `indirect-length.pdf` | `/Length` del stream como referencia indirecta (`6 0 R`) |
 | `wrong-length.pdf` | `/Length` incorrecto (9999): se recupera buscando `endstream` |
 | `junk-before-header.pdf` | Basura antes de `%PDF-`; offsets relativos a la cabecera |
+| `filters.pdf` | Un stream por filtro: Flate (4), Flate + PNG Up (6), LZW (7), ASCIIHex (8), ASCII85 (9), RunLength (10), ASCII85 + Flate (11), Flate + DCT sin decodificar (12), `/DecodeParms` indirecto (13 → 14), filtro desconocido (15) y LZW con `/EarlyChange 0` (16) |
+| `lzw-libtiff.bin` | Datos LZW producidos por libtiff (no es un PDF). Lo genera [`lzw_libtiff.py`](lzw_libtiff.py), que necesita Pillow |
 
 Para añadir un caso: amplía `generate.py`, regenera, documéntalo aquí y
 úsalo en una prueba. Para colecciones grandes de PDFs reales (pdf.js,

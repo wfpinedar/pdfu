@@ -105,3 +105,67 @@ fn objects_rejects_unknown_object_number() {
             .contains("object 42 is not in use")
     );
 }
+
+#[test]
+fn stream_writes_decoded_data() {
+    let path = fixture("filters.pdf");
+    let output = pdfu(&["stream".as_ref(), path.as_os_str(), "11".as_ref()]);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"BT /F1 24 Tf 72 720 Td (Hola, pdfu) Tj ET");
+}
+
+#[test]
+fn stream_raw_writes_encoded_data() {
+    let path = fixture("filters.pdf");
+    let output = pdfu(&[
+        "stream".as_ref(),
+        path.as_os_str(),
+        "8".as_ref(),
+        "--raw".as_ref(),
+    ]);
+
+    assert!(output.status.success());
+    assert!(
+        output.stdout.starts_with(b"4254202F4631"),
+        "{:?}",
+        output.stdout
+    );
+    assert!(output.stdout.ends_with(b">"));
+}
+
+#[test]
+fn stream_notes_filters_left_undecoded() {
+    let path = fixture("filters.pdf");
+    let output = pdfu(&["stream".as_ref(), path.as_os_str(), "12".as_ref()]);
+
+    assert!(output.status.success());
+    assert_eq!(output.stdout, [0xFF, 0xD8, 0xFF, 0xD9]);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("DCTDecode"), "stderr: {stderr}");
+}
+
+#[test]
+fn stream_rejects_non_streams_and_bad_filters() {
+    let path = fixture("filters.pdf");
+
+    let output = pdfu(&["stream".as_ref(), path.as_os_str(), "1".as_ref()]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("object 1 0 is not a stream"),
+        "stderr: {stderr}"
+    );
+
+    let output = pdfu(&["stream".as_ref(), path.as_os_str(), "15".as_ref()]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("unknown filter /Desconocido"),
+        "stderr: {stderr}"
+    );
+}

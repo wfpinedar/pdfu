@@ -9,9 +9,9 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 ## Dónde estamos
 
 > **Hito actual: M1, Capa sintáctica (🚧).** M0 cerrado con la CI en verde.
-> Primera entrega de M1 hecha: lexer, objetos, xref clásica con `/Prev`,
-> resolución perezosa y `pdfu objects`. **Siguiente entrega:** filtros
-> (Flate primero) → xref streams → object streams.
+> Entregas 1 y 2 de M1 hechas: lexer, objetos, xref clásica con `/Prev`,
+> resolución perezosa, filtros de streams, `pdfu objects` y `pdfu stream`.
+> **Siguiente entrega:** xref streams → object streams.
 >
 > **Siguiente: M2, Modelo de documento.**
 >
@@ -80,8 +80,13 @@ carga perezosa. Ver [ADR 0002](docs/adr/0002-parser-propio.md).
 - [x] Fuzz targets `parse_object` y `parse_file`, con los fixtures como corpus semilla
 - [x] `pdfu objects <archivo> [-n N]`: volcado de objetos para depurar
 
+**Entrega 2 ✅**
+- [x] Filtros: Flate ([ADR 0006](docs/adr/0006-inflate-con-miniz-oxide.md)), LZW, ASCIIHex, ASCII85 y RunLength, con predictores PNG y TIFF. DCT, JPX, JBIG2 y CCITT se pasan sin decodificar
+- [x] Límite de salida contra bombas de descompresión; tolerancia a streams truncados
+- [x] LZW validado contra un vector de libtiff; fuzz target `decode_filters`
+- [x] `pdfu stream <archivo> <n> [--raw]`
+
 **Entregas siguientes**
-- [ ] Filtros: Flate, LZW (con predictores PNG/TIFF), ASCIIHex, ASCII85 y RunLength. DCT, JPX y JBIG2 se pasan sin decodificar
 - [ ] Xref streams (PDF 1.5) y archivos híbridos (`/XRefStm`)
 - [ ] Object streams (`/Type /ObjStm`)
 - [ ] Recuperación: reconstruir la xref escaneando `obj` si está rota

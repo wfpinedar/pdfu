@@ -1,8 +1,8 @@
 //! Capa sintáctica de PDF (ISO 32000-2, sección 7).
 //!
 //! Este crate convierte bytes en estructuras PDF de bajo nivel: cabecera,
-//! tokens, objetos, tablas de referencias cruzadas (xref) y, más adelante,
-//! filtros de streams. No sabe nada de páginas ni de renderizado: eso vive en
+//! tokens, objetos, tablas de referencias cruzadas (xref) y filtros de
+//! streams. No sabe nada de páginas ni de renderizado: eso vive en
 //! `pdfu-document` y `pdfu-render`.
 //!
 //! Principios:
@@ -14,10 +14,14 @@
 //!   reales (`/Length` incorrecto, `endobj` ausente, basura antes de la
 //!   cabecera) y los registra con `tracing`.
 //!
-//! Estado: hito M1 en curso, xref clásica. Ver `ROADMAP.md`.
+//! - **Acotado:** la decodificación de streams tiene un límite de salida
+//!   ([`DecodeLimits`]) contra bombas de descompresión.
+//!
+//! Estado: hito M1 en curso, xref clásica y filtros. Ver `ROADMAP.md`.
 
 mod error;
 mod file;
+mod filter;
 mod header;
 mod lexer;
 mod object;
@@ -27,6 +31,10 @@ mod xref;
 
 pub use error::{SyntaxError, SyntaxErrorKind};
 pub use file::{File, Resolved};
+pub use filter::{
+    DEFAULT_MAX_DECODED_LEN, DecodeLimits, Decoded, Filter, FilterError, FilterStep,
+    MAX_FILTER_CHAIN, decode,
+};
 pub use header::{HEADER_SEARCH_WINDOW, Header, Version, parse_header};
 pub use lexer::{Lexer, Token};
 pub use object::{Dictionary, Name, Object, ObjectId, PdfString, Stream};

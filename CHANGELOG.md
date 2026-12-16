@@ -16,6 +16,10 @@ el proyecto sigue [SemVer](https://semver.org/lang/es/).
 - Tolerancia a `/Length` incorrecto, `endobj` ausente y basura antes de la cabecera.
 - `pdfu objects <archivo> [-n N]`.
 - Fixtures generados por `tests/fixtures/generate.py`; fuzz targets `parse_object` y `parse_file`.
+- M1 (entrega 2): filtros de streams. `FlateDecode` (con `miniz_oxide`, ver ADR 0006), `LZWDecode`, `ASCIIHexDecode`, `ASCII85Decode` y `RunLengthDecode`, con predictores PNG y TIFF. Los códecs de imagen se entregan sin decodificar.
+- `File::decode_stream`, con límite de salida contra bombas de descompresión (512 MiB por defecto) y tolerancia a streams truncados.
+- `pdfu stream <archivo> <n> [--raw]`.
+- Fixture `filters.pdf`, vector LZW de libtiff y fuzz target `decode_filters`.
 
 ### Corregido
 - CI: el job de fuzzing compilaba para `x86_64-unknown-linux-musl` (target por defecto del `cargo-fuzz` precompilado), incompatible con AddressSanitizer. Ahora usa el target del host y guarda como artefacto las entradas que provoquen fallos.
