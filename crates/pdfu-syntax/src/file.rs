@@ -9,6 +9,7 @@ use crate::error::{SyntaxError, SyntaxErrorKind};
 use crate::filter::{DecodeLimits, Decoded, FilterStep, decode};
 use crate::header::{Header, Version, parse_header};
 use crate::object::{Dictionary, Object, ObjectId, Stream};
+use crate::objstm::ObjectStream;
 use crate::parser::Parser;
 use crate::xref::{Xref, XrefEntry, find_startxref, read_xref_chain};
 
@@ -34,6 +35,9 @@ pub struct File {
     xref: Xref,
     trailer: Dictionary,
     cache: Mutex<HashMap<ObjectId, Arc<Object>>>,
+    /// Object streams ya decodificados, por número: evita descomprimir el
+    /// mismo stream una vez por cada objeto que contiene.
+    object_streams: Mutex<HashMap<u32, Arc<ObjectStream>>>,
 }
 
 impl File {
@@ -53,6 +57,7 @@ impl File {
             xref,
             trailer,
             cache: Mutex::default(),
+            object_streams: Mutex::default(),
         })
     }
 
@@ -126,12 +131,23 @@ impl File {
         stream: &Stream,
         limits: DecodeLimits,
     ) -> Result<Decoded<'_>, SyntaxError> {
+        self.decode_stream_inner(stream, limits, &mut Vec::new())
+    }
+
+    /// `stack`: objetos en lectura (ver [`File::load`]). Hace falta porque los
+    /// filtros de un object stream pueden referirse a objetos de dentro.
+    fn decode_stream_inner(
+        &self,
+        stream: &Stream,
+        limits: DecodeLimits,
+        stack: &mut Vec<ObjectId>,
+    ) -> Result<Decoded<'_>, SyntaxError> {
         let offset = stream.raw_range().start;
         let raw = self
             .raw_stream_data(stream)
             .ok_or_else(|| SyntaxError::new(SyntaxErrorKind::UnexpectedEof, offset))?;
-        let filter = self.resolve_filter_entry(stream.dict.get(b"Filter"))?;
-        let params = self.resolve_filter_entry(stream.dict.get(b"DecodeParms"))?;
+        let filter = self.resolve_filter_entry(stream.dict.get(b"Filter"), stack)?;
+        let params = self.resolve_filter_entry(stream.dict.get(b"DecodeParms"), stack)?;
 
         let filter_error = |error| SyntaxError::new(SyntaxErrorKind::Filter(error), offset);
         let steps = FilterStep::chain(filter.as_ref(), params.as_ref()).map_err(filter_error)?;
@@ -140,12 +156,26 @@ impl File {
 
     /// Deja sin referencias una entrada `/Filter` o `/DecodeParms`: el valor,
     /// los elementos de un array y los valores de los diccionarios.
-    fn resolve_filter_entry(&self, entry: Option<&Object>) -> Result<Option<Object>, SyntaxError> {
-        entry.map(|entry| self.resolve_nested(entry, 2)).transpose()
+    fn resolve_filter_entry(
+        &self,
+        entry: Option<&Object>,
+        stack: &mut Vec<ObjectId>,
+    ) -> Result<Option<Object>, SyntaxError> {
+        entry
+            .map(|entry| self.resolve_nested(entry, 2, stack))
+            .transpose()
     }
 
-    fn resolve_nested(&self, object: &Object, depth: u8) -> Result<Object, SyntaxError> {
-        let resolved = self.resolve(object)?;
+    fn resolve_nested(
+        &self,
+        object: &Object,
+        depth: u8,
+        stack: &mut Vec<ObjectId>,
+    ) -> Result<Object, SyntaxError> {
+        let resolved = match object {
+            Object::Reference(id) => Resolved::Indirect(self.load(*id, stack)?),
+            direct => Resolved::Direct(direct),
+        };
         let Some(depth) = depth.checked_sub(1) else {
             return Ok(Object::clone(&resolved));
         };
@@ -153,12 +183,14 @@ impl File {
             Object::Array(items) => Object::Array(
                 items
                     .iter()
-                    .map(|item| self.resolve_nested(item, depth))
+                    .map(|item| self.resolve_nested(item, depth, stack))
                     .collect::<Result<_, _>>()?,
             ),
             Object::Dictionary(dict) => Object::Dictionary(
                 dict.iter()
-                    .map(|(key, value)| Ok((key.clone(), self.resolve_nested(value, depth)?)))
+                    .map(|(key, value)| {
+                        Ok((key.clone(), self.resolve_nested(value, depth, stack)?))
+                    })
                     .collect::<Result<_, SyntaxError>>()?,
             ),
             other => other.clone(),
@@ -195,34 +227,99 @@ impl File {
             return Ok(Arc::clone(cached));
         }
 
-        let object = match self.xref.get(id.number) {
-            Some(XrefEntry::InUse { offset, generation }) if generation == id.generation => {
-                if stack.contains(&id) {
-                    return Err(SyntaxError::new(
-                        SyntaxErrorKind::ReferenceCycle(id),
-                        offset,
-                    ));
-                }
-                stack.push(id);
-                let parsed = self.parse_object_at(id, offset, stack);
-                stack.pop();
-                parsed?
-            }
-            Some(XrefEntry::Compressed { stream, .. }) if id.generation == 0 => {
-                let offset = match self.xref.get(stream) {
+        let entry = self.xref.get(id.number);
+        let readable = match entry {
+            Some(XrefEntry::InUse { generation, .. }) => generation == id.generation,
+            // Los objetos comprimidos tienen siempre generación 0 (§7.5.8.3).
+            Some(XrefEntry::Compressed { .. }) => id.generation == 0,
+            _ => false,
+        };
+        let object = if readable {
+            if stack.contains(&id) {
+                let offset = match entry {
                     Some(XrefEntry::InUse { offset, .. }) => offset,
                     _ => 0,
                 };
                 return Err(SyntaxError::new(
-                    SyntaxErrorKind::UnsupportedObjectStream(id),
+                    SyntaxErrorKind::ReferenceCycle(id),
                     offset,
                 ));
             }
-            _ => Object::Null,
+            stack.push(id);
+            let parsed = match entry {
+                Some(XrefEntry::InUse { offset, .. }) => self.parse_object_at(id, offset, stack),
+                Some(XrefEntry::Compressed { stream, index }) => self
+                    .object_stream(stream, stack)
+                    .and_then(|objstm| objstm.object(id.number, index)),
+                _ => Ok(Object::Null),
+            };
+            stack.pop();
+            parsed?
+        } else {
+            Object::Null
         };
 
         let object = Arc::new(object);
         Ok(Arc::clone(self.cache().entry(id).or_insert(object)))
+    }
+
+    /// Object stream `number`, decodificado y cacheado.
+    fn object_stream(
+        &self,
+        number: u32,
+        stack: &mut Vec<ObjectId>,
+    ) -> Result<Arc<ObjectStream>, SyntaxError> {
+        if let Some(cached) = lock(&self.object_streams).get(&number) {
+            return Ok(Arc::clone(cached));
+        }
+
+        let id = ObjectId::new(number, 0);
+        // Un object stream no puede estar dentro de otro (§7.5.7): debe ser
+        // una entrada en uso normal.
+        let Some(XrefEntry::InUse { offset, .. }) = self.xref.get(number) else {
+            return Err(SyntaxError::new(
+                SyntaxErrorKind::InvalidObjectStream(id),
+                0,
+            ));
+        };
+        let invalid = || SyntaxError::new(SyntaxErrorKind::InvalidObjectStream(id), offset);
+
+        let object = self.load(id, stack)?;
+        let stream = object.as_stream().ok_or_else(invalid)?;
+        let dict = &stream.dict;
+        if dict
+            .get(b"Type")
+            .and_then(Object::as_name)
+            .is_some_and(|name| name.as_bytes() != b"ObjStm")
+        {
+            return Err(invalid());
+        }
+        let mut integer = |key: &[u8]| -> Result<usize, SyntaxError> {
+            let value = dict.get(key).ok_or_else(invalid)?;
+            let value = match value {
+                Object::Reference(ref_id) => self.load(*ref_id, stack)?.as_integer(),
+                direct => direct.as_integer(),
+            };
+            value
+                .and_then(|v| usize::try_from(v).ok())
+                .ok_or_else(invalid)
+        };
+        let count = integer(b"N")?;
+        let first = integer(b"First")?;
+
+        let decoded = self.decode_stream_inner(stream, DecodeLimits::default(), stack)?;
+        if !decoded.is_complete() {
+            return Err(invalid());
+        }
+        let objstm = Arc::new(ObjectStream::parse(
+            id,
+            decoded.data.into_owned(),
+            count,
+            first,
+        )?);
+        Ok(Arc::clone(
+            lock(&self.object_streams).entry(number).or_insert(objstm),
+        ))
     }
 
     fn parse_object_at(
@@ -272,10 +369,14 @@ impl File {
     }
 
     fn cache(&self) -> MutexGuard<'_, HashMap<ObjectId, Arc<Object>>> {
-        // La caché solo contiene objetos completos: sigue siendo válida
-        // aunque otro hilo haya entrado en pánico con el lock tomado.
-        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.cache)
     }
+}
+
+/// Las cachés solo contienen valores completos: siguen siendo válidas aunque
+/// otro hilo haya entrado en pánico con el lock tomado.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl fmt::Debug for File {

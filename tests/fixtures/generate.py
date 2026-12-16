@@ -59,7 +59,7 @@ class Writer:
         body = b"<< /Length " + length + extra + b" >>\nstream\n" + data + b"\nendstream"
         self.obj(number, body)
 
-    def objstm(self, number, objects):
+    def objstm(self, number, objects, extra=b""):
         """Object stream con `objects` (número -> cuerpo).
 
         Devuelve las entradas de tipo 2 (número -> (stream, índice)).
@@ -70,7 +70,8 @@ class Writer:
             body += data + b"\n"
             compressed[n] = (number, index)
         head = b" ".join(header) + b"\n"
-        extra = b" /Type /ObjStm /N %d /First %d /Filter /FlateDecode" % (len(objects), len(head))
+        extra = b" /Type /ObjStm /N %d /First %d /Filter /FlateDecode" % (
+            len(objects), len(head)) + extra
         self.stream(number, zlib_compress(head + body), extra=extra)
         return compressed
 
@@ -336,6 +337,33 @@ def main():
     stm = w.write_xref_stream(9, hidden, b"/Size 10")
     w.xref(b"/Size 10 /Root 1 0 R /Info 7 0 R /XRefStm %d" % stm, free=[7])
     w.save("hybrid.pdf")
+
+    # Object streams con casos límite; ver README.md.
+    w = Writer(version=b"1.5")
+    w.obj(1, b"<< /Type /Catalog /Pages 2 0 R >>")
+    w.obj(2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+    w.obj(
+        3,
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+    )
+    w.stream(4, CONTENT)
+    compressed = w.objstm(6, {
+        5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        7: b"<< /Title (v1) >>",
+        10: b"[1 2 3 0 R]",
+        11: b"42",
+        14: b"(con indice incorrecto)",
+    })
+    # El objeto 14 está en la posición 4, pero la xref dice 0.
+    compressed[14] = (6, 0)
+    # /DecodeParms apunta a un objeto de dentro del propio stream: ciclo.
+    compressed.update(w.objstm(12, {13: b"<< >>"}, extra=b" /DecodeParms 13 0 R"))
+    w.xref_stream(8, b"/Size 15 /Root 1 0 R /Info 7 0 R", compressed)
+    # Actualización: el objeto 7 deja el object stream y pasa a ser normal.
+    w.obj(7, b"<< /Title (v2) >>")
+    w.xref_stream(9, b"/Size 15 /Root 1 0 R /Info 7 0 R", with_free_head=False)
+    w.save("object-streams.pdf")
 
 
 if __name__ == "__main__":

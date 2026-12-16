@@ -23,9 +23,11 @@ el proyecto sigue [SemVer](https://semver.org/lang/es/).
 - M1 (entrega 3): xref streams (PDF 1.5), cadenas `/Prev` mixtas y archivos híbridos (`/XRefStm`). Nueva entrada `XrefEntry::Compressed` para objetos en object streams.
 - `pdfu objects` lista también los objetos comprimidos.
 - Fixtures `xref-stream.pdf` e `hybrid.pdf`.
+- M1 (entrega 4): object streams. `File::get` lee los objetos comprimidos; los object streams decodificados se cachean.
+- Fixture `object-streams.pdf`.
 
 ### Cambiado
-- `SyntaxErrorKind::UnsupportedXrefStream` desaparece; leer un objeto de un object stream da `UnsupportedObjectStream` hasta la siguiente entrega.
+- `SyntaxErrorKind::UnsupportedXrefStream` desaparece; nuevo `InvalidObjectStream`.
 
 ### Corregido
 - CI: el job de fuzzing compilaba para `x86_64-unknown-linux-musl` (target por defecto del `cargo-fuzz` precompilado), incompatible con AddressSanitizer. Ahora usa el target del host y guarda como artefacto las entradas que provoquen fallos.

@@ -9,10 +9,10 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 ## Dónde estamos
 
 > **Hito actual: M1, Capa sintáctica (🚧).** M0 cerrado con la CI en verde.
-> Entregas 1 a 3 de M1 hechas: lexer, objetos, xref clásica y xref streams
-> (también híbridos), resolución perezosa, filtros, `pdfu objects` y
-> `pdfu stream`. **Siguiente entrega:** object streams, con lo que ya se
-> leerán por completo los PDFs modernos.
+> Entregas 1 a 4 de M1 hechas: ya se leen PDFs modernos de punta a punta
+> (xref clásica, xref streams, híbridos, object streams y filtros). Con 66
+> PDFs reales: 61 se leen enteros, 3 están cifrados (M2), 1 tiene la xref
+> rota y 1 no es un PDF. **Siguiente entrega:** recuperación de xref rotas.
 >
 > **Siguiente: M2, Modelo de documento.**
 >
@@ -93,9 +93,13 @@ carga perezosa. Ver [ADR 0002](docs/adr/0002-parser-propio.md).
 - [x] Archivos híbridos (`/XRefStm`): el stream oculto completa las entradas libres u omitidas de la tabla
 - [x] Entradas comprimidas (`XrefEntry::Compressed`); leerlas da un error explícito hasta la siguiente entrega
 
+**Entrega 4 ✅**
+- [x] Object streams (`/Type /ObjStm`), con caché de streams decodificados compartida entre hilos
+- [x] Tolerancia: índice incorrecto en la xref (se busca por número) y cabecera más corta que `/N`
+- [x] Ciclos a través de los filtros de un object stream detectados sin desbordar la pila
+
 **Entregas siguientes**
-- [ ] Object streams (`/Type /ObjStm`)
-- [ ] Recuperación: reconstruir la xref escaneando `obj` si está rota
+- [ ] Recuperación: reconstruir la xref escaneando `obj` si está rota (caso real: `startxref` desplazado tras convertir finales de línea)
 - [ ] Benchmarks con `criterion` (archivo de 1000 páginas, xref grande)
 - [ ] Corpus externo de regresión (pdf.js, PDFs rotos) con un script de descarga no versionado
 

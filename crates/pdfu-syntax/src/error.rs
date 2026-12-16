@@ -22,7 +22,7 @@ impl SyntaxError {
     /// Offset en bytes donde se detectó el error.
     ///
     /// Es absoluto dentro del archivo, salvo en objetos que vienen de un object
-    /// stream (M1, más adelante): ahí es relativo al stream decodificado.
+    /// stream: ahí es relativo al stream decodificado.
     pub fn offset(&self) -> usize {
         self.offset
     }
@@ -89,10 +89,10 @@ pub enum SyntaxErrorKind {
     /// Tabla de referencias cruzadas mal formada.
     #[error("invalid cross-reference table")]
     InvalidXref,
-    /// El objeto está dentro de un object stream: llega en la siguiente
-    /// entrega de M1. El offset es el del object stream, si se conoce.
-    #[error("object {0} is inside an object stream, not supported yet")]
-    UnsupportedObjectStream(ObjectId),
+    /// Object stream ilegible: no es un stream, faltan `/N` o `/First`, o
+    /// su cabecera no contiene el objeto pedido.
+    #[error("invalid object stream {0}")]
+    InvalidObjectStream(ObjectId),
     /// En el offset indicado por la xref hay otro objeto.
     #[error("expected object {expected}, found {found}")]
     ObjectMismatch {

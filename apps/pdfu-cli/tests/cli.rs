@@ -182,3 +182,19 @@ fn stream_reads_objects_through_xref_streams() {
     );
     assert_eq!(output.stdout, b"BT /F1 24 Tf 72 720 Td (Editado) Tj ET");
 }
+
+#[test]
+fn objects_reads_compressed_objects() {
+    let output = pdfu(&["objects".as_ref(), fixture("xref-stream.pdf").as_os_str()]);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains("7 0 obj\n<< /Title (Xref stream) >>"),
+        "stdout: {stdout}"
+    );
+}
