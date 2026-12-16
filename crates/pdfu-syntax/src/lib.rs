@@ -1,21 +1,34 @@
 //! Capa sintáctica de PDF (ISO 32000-2, sección 7).
 //!
 //! Este crate convierte bytes en estructuras PDF de bajo nivel: cabecera,
-//! tokens, objetos, tablas de referencias cruzadas (xref) y filtros de
-//! streams. No sabe nada de páginas ni de renderizado: eso vive en
+//! tokens, objetos, tablas de referencias cruzadas (xref) y, más adelante,
+//! filtros de streams. No sabe nada de páginas ni de renderizado: eso vive en
 //! `pdfu-document` y `pdfu-render`.
 //!
 //! Principios:
 //! - **Nunca entra en pánico** con entrada arbitraria: todo error es un
 //!   [`SyntaxError`] con el offset donde ocurrió (verificado con proptest y fuzzing).
 //! - **Sin `unsafe`** y sin dependencias en C.
-//! - **Tolerante pero explícito**: acepta los desvíos habituales de PDFs
-//!   reales e informa de ellos en lugar de ocultarlos.
+//! - **Perezoso:** [`File::parse`] solo lee la xref; cada objeto se analiza al pedirlo.
+//! - **Tolerante pero explícito:** acepta los desvíos habituales de PDFs
+//!   reales (`/Length` incorrecto, `endobj` ausente, basura antes de la
+//!   cabecera) y los registra con `tracing`.
 //!
-//! Estado: hito M0, solo la cabecera. Ver `ROADMAP.md`.
+//! Estado: hito M1 en curso, xref clásica. Ver `ROADMAP.md`.
 
 mod error;
+mod file;
 mod header;
+mod lexer;
+mod object;
+mod parser;
+mod serialize;
+mod xref;
 
 pub use error::{SyntaxError, SyntaxErrorKind};
+pub use file::{File, Resolved};
 pub use header::{HEADER_SEARCH_WINDOW, Header, Version, parse_header};
+pub use lexer::{Lexer, Token};
+pub use object::{Dictionary, Name, Object, ObjectId, PdfString, Stream};
+pub use parser::{LengthResolver, MAX_NESTING, Parser};
+pub use xref::{Xref, XrefEntry};

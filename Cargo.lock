@@ -2372,6 +2372,7 @@ dependencies = [
  "anyhow",
  "clap",
  "pdfu-document",
+ "pdfu-syntax",
  "tracing",
  "tracing-subscriber",
 ]
@@ -2410,6 +2411,7 @@ version = "0.0.1"
 dependencies = [
  "proptest",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

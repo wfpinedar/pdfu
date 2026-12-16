@@ -16,13 +16,11 @@ version = "0.0.1"
 edition = "2024"
 rust-version = "1.92"
 publish = false
-repository = ""
 
 [workspace.dependencies]
 # --- Crates internos ---
 pdfu-syntax = { path = "crates/pdfu-syntax" }
 pdfu-document = { path = "crates/pdfu-document" }
-pdfu-render = { path = "crates/pdfu-render" }
 pdfu-app = { path = "crates/pdfu-app" }
 
 # --- Externos (solo Rust puro; ver docs/adr/0001) ---

@@ -16,8 +16,10 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
   RUSTDOCFLAGS: -D warnings
-  # Versión fija para builds reproducibles; mantener >= rust-version de Cargo.toml.
-  RUST_TOOLCHAIN: "1.92"
+  # Versión fija para builds reproducibles (la misma que en desarrollo).
+  RUST_TOOLCHAIN: "1.100"
+  # Versión mínima soportada: debe coincidir con `rust-version` en Cargo.toml.
+  RUST_MSRV: "1.92"
 
 jobs:
   fmt:
@@ -44,6 +46,17 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo doc --workspace --no-deps --locked
 
+  msrv:
+    name: MSRV (rust-version)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_MSRV }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --all-targets --locked
+
   deny:
     runs-on: ubuntu-latest
     steps:
@@ -66,6 +79,9 @@ jobs:
           # defecto (incompatible con ASan). Forzamos el target real del host.
           host=$(rustc -vV | sed -n 's/^host: //p')
           seconds=${{ github.event_name == 'schedule' && 900 || 60 }}
+          # Corpus semilla: los fixtures son PDFs válidos desde los que mutar.
+          mkdir -p corpus/parse_file
+          cp ../tests/fixtures/*.pdf corpus/parse_file/
           for target in $(cargo fuzz list); do
             cargo fuzz run --target "$host" "$target" -- -max_total_time="$seconds"
           done

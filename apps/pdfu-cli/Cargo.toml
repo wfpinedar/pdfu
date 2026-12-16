@@ -14,6 +14,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 pdfu-document.workspace = true
+pdfu-syntax.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

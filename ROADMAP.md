@@ -8,18 +8,19 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 
 ## Dónde estamos
 
-> **Hito actual: M0, Fundaciones (🚧).** El repositorio ya está publicado. El job
-> de fuzzing de la CI falló (target musl); está corregido y validado en local
-> (4,2 M de entradas sin fallos). Falta subir la corrección y ver la CI en verde.
+> **Hito actual: M1, Capa sintáctica (🚧).** M0 cerrado con la CI en verde.
+> Primera entrega de M1 hecha: lexer, objetos, xref clásica con `/Prev`,
+> resolución perezosa y `pdfu objects`. **Siguiente entrega:** filtros
+> (Flate primero) → xref streams → object streams.
 >
-> **Siguiente: M1, Capa sintáctica.**
+> **Siguiente: M2, Modelo de documento.**
 >
 > _Última actualización: 2026-12-16_
 
 | Hito | Nombre | Estado | Versión |
 |---|---|---|---|
-| M0 | Fundaciones | 🚧 | |
-| M1 | Capa sintáctica (parser propio) | ⏳ | |
+| M0 | Fundaciones | ✅ | |
+| M1 | Capa sintáctica (parser propio) | 🚧 | |
 | M2 | Modelo de documento | ⏳ | |
 | M3 | Renderizado v1 | ⏳ 🔀 | |
 | M4 | Visor en la GUI | ⏳ | |
@@ -40,7 +41,7 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 
 ---
 
-## M0 · Fundaciones 🚧
+## M0 · Fundaciones ✅
 
 **Objetivo:** un workspace con arquitectura, calidad y pruebas listas para crecer.
 
@@ -55,29 +56,37 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 - [x] Documentación: arquitectura, ADR 0001–0005, guía de contribución
 - [x] Crear el repositorio remoto
 - [x] Corregir el job de fuzzing (target musl del `cargo-fuzz` precompilado)
-- [ ] Ver la CI en verde en `main`, incluido el fuzzing
+- [x] Ver la CI en verde en `main`, incluido el fuzzing
 
 **Criterio de salida:** CI en verde en `main`.
 
-## M1 · Capa sintáctica (parser propio) ⏳
+## M1 · Capa sintáctica (parser propio) 🚧
 
 **Objetivo:** leer cualquier PDF real a nivel de objetos, sin pánicos y con
 carga perezosa. Ver [ADR 0002](docs/adr/0002-parser-propio.md).
 
-- [ ] Lexer: tokens, espacios y comentarios (§7.2)
-- [ ] Objetos: null, booleano, entero, real, string literal y hex, name (con `#xx`), array, diccionario, stream, referencia
-- [ ] Objetos indirectos `n g obj … endobj`
-- [ ] Localizar `startxref` y leer el trailer
-- [ ] Tabla xref clásica y xref streams (PDF 1.5)
-- [ ] Object streams (`/Type /ObjStm`)
-- [ ] Actualizaciones incrementales: cadena `/Prev` y archivos híbridos
+**Entrega 1 ✅**
+- [x] Lexer: tokens, espacios y comentarios (§7.2), con los ejemplos de la norma como pruebas
+- [x] Objetos: null, booleano, entero, real, string literal y hex, name (con `#xx`), array, diccionario, stream, referencia
+- [x] Escritura de objetos en sintaxis PDF (`Display`), con prueba de propiedades de ida y vuelta
+- [x] Objetos indirectos `n g obj … endobj` (tolera `endobj` ausente)
+- [x] Streams: `/Length` directo o indirecto; recuperación buscando `endstream` si es incorrecto
+- [x] Localizar `startxref` y leer el trailer
+- [x] Tabla xref clásica
+- [x] Actualizaciones incrementales: cadena `/Prev`, con fusión de trailers y protección ante ciclos
+- [x] Resolución perezosa de objetos con caché compartible entre hilos y detección de ciclos
+- [x] Tolerancia a basura antes de la cabecera (offsets relativos a `%PDF-`)
+- [x] Límite de anidamiento contra desbordamiento de pila
+- [x] Fuzz targets `parse_object` y `parse_file`, con los fixtures como corpus semilla
+- [x] `pdfu objects <archivo> [-n N]`: volcado de objetos para depurar
+
+**Entregas siguientes**
 - [ ] Filtros: Flate, LZW (con predictores PNG/TIFF), ASCIIHex, ASCII85 y RunLength. DCT, JPX y JBIG2 se pasan sin decodificar
+- [ ] Xref streams (PDF 1.5) y archivos híbridos (`/XRefStm`)
+- [ ] Object streams (`/Type /ObjStm`)
 - [ ] Recuperación: reconstruir la xref escaneando `obj` si está rota
-- [ ] Resolución perezosa de objetos con caché y detección de ciclos
-- [ ] Un fuzz target por parser y un corpus semilla
 - [ ] Benchmarks con `criterion` (archivo de 1000 páginas, xref grande)
 - [ ] Corpus externo de regresión (pdf.js, PDFs rotos) con un script de descarga no versionado
-- [ ] `pdfu objects <archivo>`: volcado de objetos para depurar
 
 **Criterio de salida:** el 99 % o más del corpus se abre sin errores fatales y el fuzzing corre 15 minutos sin fallos.
 
