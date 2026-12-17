@@ -28,9 +28,16 @@ el proyecto sigue [SemVer](https://semver.org/lang/es/).
 - M1 (entrega 5): recuperación de xref rotas. `File::parse` reconstruye la xref y el trailer escaneando el archivo; los objetos con offset incorrecto se buscan en el escaneo. `File::is_recovered`.
 - La CLI avisa cuando la xref se reconstruyó.
 - Fixtures `no-xref.pdf`, `broken-incremental.pdf`, `shifted-offsets.pdf` y `broken-objstm.pdf`.
+- M1 (entrega 6): benchmarks con `criterion` (`cargo bench -p pdfu-syntax`) y job informativo en la CI fuera de los pull requests.
+- Corpus externo de regresión: `scripts/corpus.sh fetch|run` descarga PDFs de pdf.js y py-pdf fijados a un commit y los recorre con el ejemplo `corpus` de `pdfu-syntax`. Ver `docs/rendimiento.md`.
+- Tolerancias nuevas, halladas con el corpus: archivos sin cabecera `%PDF-` válida (se asume 1.7), `/Root` escrito directo en el trailer, números pegados a palabras clave (`58endobj`) y objetos comprimidos cuyo object stream no existe pero que están escritos sueltos.
+- Fixture `missing-objstm.pdf`.
 
 ### Cambiado
+- Un objeto que la xref da por usado pero que no está definido en ninguna parte del archivo (su offset apunta a otro objeto o fuera del archivo) se lee como `null` (§7.3.10), como en los lectores habituales, en vez de dar `ObjectMismatch`.
+- Los números pegados a letras ya no son `InvalidNumber`: el número termina donde empiezan las letras.
 - `SyntaxErrorKind::UnsupportedXrefStream` desaparece; nuevo `InvalidObjectStream`.
 
 ### Corregido
+- La búsqueda de `endstream` en streams con `/Length` incorrecto era cuadrática con muchos streams sin `endstream`; ahora usa un índice de posiciones calculado una vez (lineal).
 - CI: el job de fuzzing compilaba para `x86_64-unknown-linux-musl` (target por defecto del `cargo-fuzz` precompilado), incompatible con AddressSanitizer. Ahora usa el target del host y guarda como artefacto las entradas que provoquen fallos.

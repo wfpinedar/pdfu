@@ -11,6 +11,11 @@ pub const MAX_NESTING: usize = 256;
 /// Función que resuelve un `/Length` indirecto (`/Length 8 0 R`) a su valor.
 pub type LengthResolver<'r> = dyn FnMut(ObjectId) -> Option<usize> + 'r;
 
+/// Función que devuelve la posición del primer `endstream` en o después de un
+/// offset. `File` la responde con un índice, para que buscar `endstream` en
+/// muchos streams con `/Length` incorrecto no tenga coste cuadrático.
+pub(crate) type EndstreamFinder<'r> = dyn Fn(usize) -> Option<usize> + 'r;
+
 /// Parser de objetos PDF.
 ///
 /// ```
@@ -23,6 +28,7 @@ pub type LengthResolver<'r> = dyn FnMut(ObjectId) -> Option<usize> + 'r;
 pub struct Parser<'a, 'r> {
     lexer: Lexer<'a>,
     resolve_length: Option<&'r mut LengthResolver<'r>>,
+    find_endstream: Option<&'r EndstreamFinder<'r>>,
 }
 
 impl std::fmt::Debug for Parser<'_, '_> {
@@ -44,6 +50,7 @@ impl<'a, 'r> Parser<'a, 'r> {
         Self {
             lexer: Lexer::at(data, pos),
             resolve_length: None,
+            find_endstream: None,
         }
     }
 
@@ -52,6 +59,13 @@ impl<'a, 'r> Parser<'a, 'r> {
     #[must_use]
     pub fn with_length_resolver(mut self, resolver: &'r mut LengthResolver<'r>) -> Self {
         self.resolve_length = Some(resolver);
+        self
+    }
+
+    /// Usa `finder` en lugar de una búsqueda lineal para localizar `endstream`.
+    #[must_use]
+    pub(crate) fn with_endstream_finder(mut self, finder: &'r EndstreamFinder<'r>) -> Self {
+        self.find_endstream = Some(finder);
         self
     }
 
@@ -227,7 +241,11 @@ impl<'a, 'r> Parser<'a, 'r> {
         let (end, after) = if let Some(found) = checked {
             found
         } else {
-            let (end, after) = scan_for_endstream(data, start)?;
+            let found = match self.find_endstream {
+                Some(find) => find(start),
+                None => find_keyword(data, start, ENDSTREAM),
+            };
+            let (end, after) = endstream_bounds(data, start, found)?;
             tracing::debug!(
                 offset = start,
                 ?declared,
@@ -251,13 +269,35 @@ fn endstream_after(data: &[u8], pos: usize) -> Option<usize> {
     }
 }
 
-/// Busca `endstream` desde `start`. El fin de línea previo no forma parte de los datos.
-fn scan_for_endstream(data: &[u8], start: usize) -> Result<(usize, usize), SyntaxError> {
-    const KEYWORD: &[u8] = b"endstream";
-    let found = data[start..]
-        .windows(KEYWORD.len())
-        .position(|window| window == KEYWORD)
+const ENDSTREAM: &[u8] = b"endstream";
+
+/// Primera aparición de `keyword` en o después de `start`.
+pub(crate) fn find_keyword(data: &[u8], start: usize, keyword: &[u8]) -> Option<usize> {
+    data.get(start..)?
+        .windows(keyword.len())
+        .position(|window| window == keyword)
         .map(|relative| start + relative)
+}
+
+/// Todas las posiciones de `endstream` en `data`, en orden.
+pub(crate) fn endstream_positions(data: &[u8]) -> Vec<usize> {
+    data.windows(ENDSTREAM.len())
+        .enumerate()
+        .filter(|(_, window)| *window == ENDSTREAM)
+        .map(|(pos, _)| pos)
+        .collect()
+}
+
+/// Límites de los datos dado el `endstream` encontrado (si lo hay). El fin
+/// de línea previo no forma parte de los datos.
+fn endstream_bounds(
+    data: &[u8],
+    start: usize,
+    found: Option<usize>,
+) -> Result<(usize, usize), SyntaxError> {
+    const KEYWORD: &[u8] = ENDSTREAM;
+    let found = found
+        .filter(|&found| found >= start)
         .ok_or_else(|| SyntaxError::new(SyntaxErrorKind::UnterminatedStream, start))?;
 
     let mut end = found;

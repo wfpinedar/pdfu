@@ -57,6 +57,56 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace --all-targets --locked
 
+  bench:
+    name: benchmarks (informativos)
+    # Los runners compartidos tienen mucho ruido: los tiempos sirven de
+    # referencia, no como compuerta. No se ejecutan en los pull requests.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Ejecutar los benchmarks (modo rápido)
+        run: |
+          cargo bench -p pdfu-syntax --bench syntax --locked -- --quick | tee bench.txt
+          {
+            echo '## Benchmarks (`--quick`)'
+            echo '```'
+            grep -E '^[a-z-]+/|time:|thrpt:' bench.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  corpus:
+    name: corpus externo (≥99 % abiertos)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+      # Las fuentes están fijadas a un commit en el script: solo se vuelve a
+      # descargar si el script cambia.
+      - uses: actions/cache@v4
+        with:
+          path: corpus
+          key: corpus-${{ hashFiles('scripts/corpus.sh') }}
+      - run: bash scripts/corpus.sh fetch
+      - name: Recorrer el corpus
+        # `shell: bash` activa pipefail: un fallo no queda oculto tras `tee`.
+        shell: bash
+        run: |
+          bash scripts/corpus.sh run | tee corpus.txt
+          {
+            echo '## Corpus externo'
+            echo '```'
+            cat corpus.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   deny:
     runs-on: ubuntu-latest
     steps:
@@ -72,6 +122,11 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz
+      - uses: actions/cache@v4
+        with:
+          path: corpus
+          key: corpus-${{ hashFiles('scripts/corpus.sh') }}
+      - run: bash scripts/corpus.sh fetch
       - name: Ejecutar todos los fuzz targets
         working-directory: fuzz
         run: |
@@ -79,9 +134,12 @@ jobs:
           # defecto (incompatible con ASan). Forzamos el target real del host.
           host=$(rustc -vV | sed -n 's/^host: //p')
           seconds=${{ github.event_name == 'schedule' && 900 || 60 }}
-          # Corpus semilla: los fixtures son PDFs válidos desde los que mutar.
+          # Corpus semilla: los fixtures y los PDFs pequeños del corpus
+          # externo, archivos reales (y rotos) desde los que mutar.
           mkdir -p corpus/parse_file
           cp ../tests/fixtures/*.pdf corpus/parse_file/
+          find ../corpus -name '*.pdf' -not -path '*/.git/*' -size -64k \
+            -exec cp -t corpus/parse_file/ {} +
           for target in $(cargo fuzz list); do
             cargo fuzz run --target "$host" "$target" -- -max_total_time="$seconds"
           done

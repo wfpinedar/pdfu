@@ -181,9 +181,24 @@ impl<'a> Lexer<'a> {
 
     /// Enteros `[+-]?\d+` y reales `[+-]?\d*\.\d*` (§7.3.3). Un entero que
     /// no cabe en `i64` se lee como real.
+    ///
+    /// Tolerancia: un número pegado a letras (`58endobj`, `0cm`) termina donde
+    /// empiezan las letras, que quedan para el siguiente token, como hacen
+    /// los lectores habituales.
     fn number(&mut self) -> Result<Token<'a>, SyntaxError> {
         let start = self.pos;
-        let run = self.regular_run();
+        let mut run = self.regular_run();
+        let numeric = run
+            .iter()
+            .enumerate()
+            .position(|(i, &b)| {
+                !(b.is_ascii_digit() || b == b'.' || (i == 0 && b"+-".contains(&b)))
+            })
+            .unwrap_or(run.len());
+        if numeric < run.len() && run[numeric].is_ascii_alphabetic() {
+            run = &run[..numeric];
+            self.pos = start + numeric;
+        }
         let invalid = || SyntaxError::new(SyntaxErrorKind::InvalidNumber, start);
 
         let unsigned = run
@@ -415,7 +430,8 @@ mod tests {
             &b"-"[..],
             b"1.2.3",
             b"+-1",
-            b"12abc",
+            b"1.2.3abc",
+            b"-abc",
             b".",
             too_big.as_bytes(),
         ] {
@@ -425,6 +441,24 @@ mod tests {
                 "{input:?}"
             );
         }
+    }
+
+    #[test]
+    fn number_glued_to_letters_ends_where_letters_start() {
+        let mut lexer = Lexer::new(b"58endobj 0.5cm");
+        let mut tokens = Vec::new();
+        while let Some((offset, token)) = lexer.next_token().unwrap() {
+            tokens.push((offset, token));
+        }
+        assert_eq!(
+            tokens,
+            [
+                (0, Token::Integer(58)),
+                (2, Token::Keyword(b"endobj")),
+                (9, Token::Real(0.5)),
+                (12, Token::Keyword(b"cm")),
+            ]
+        );
     }
 
     #[test]

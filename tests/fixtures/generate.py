@@ -416,6 +416,13 @@ def main():
     w.break_startxref()
     w.save("broken-objstm.pdf")
 
+    # Xref stream que declara el objeto 5 comprimido en un object stream (9)
+    # que no existe, aunque el objeto está escrito suelto en el archivo.
+    w = Writer(version=b"1.5")
+    one_page(w)
+    w.xref_stream(8, b"/Size 10 /Root 1 0 R", {5: (9, 0)})
+    w.save("missing-objstm.pdf")
+
 
 if __name__ == "__main__":
     main()

@@ -1,6 +1,7 @@
 //! `File` de punta a punta con los fixtures de `tests/fixtures/`
 //! (generados por `tests/fixtures/generate.py`).
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use pdfu_syntax::{File, Object, ObjectId, SyntaxErrorKind, Version, XrefEntry};
@@ -176,32 +177,57 @@ fn self_referencing_length_is_detected_and_recovered() {
     );
 }
 
-#[test]
-fn object_mismatch_is_reported() {
-    // La xref dice que el objeto 2 está donde realmente está el 1.
+/// Archivo con `body` tras la cabecera y una xref clásica cuyas entradas en
+/// uso tienen los offsets `offsets` (objetos 1, 2, ...).
+fn with_offsets(body: &[u8], offsets: impl Fn(usize) -> Vec<usize>) -> Vec<u8> {
     let mut pdf = b"%PDF-1.4\n".to_vec();
-    let offset = pdf.len();
-    pdf.extend_from_slice(b"1 0 obj 42 endobj\n");
+    let start = pdf.len();
+    pdf.extend_from_slice(body);
     let xref_offset = pdf.len();
-    pdf.extend_from_slice(
-        format!(
-            "xref\n0 3\n0000000000 65535 f \n{offset:010} 00000 n \n{offset:010} 00000 n \n\
-             trailer\n<< /Size 3 >>\nstartxref\n{xref_offset}\n%%EOF\n"
-        )
-        .as_bytes(),
-    );
+    let offsets = offsets(start);
+    let mut xref = format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1);
+    for offset in offsets {
+        writeln!(xref, "{offset:010} 00000 n ").expect("escribir en un String no falla");
+    }
+    write!(
+        xref,
+        "trailer\n<< /Size 3 >>\nstartxref\n{xref_offset}\n%%EOF\n"
+    )
+    .expect("escribir en un String no falla");
+    pdf.extend_from_slice(xref.as_bytes());
+    pdf
+}
 
+#[test]
+fn entry_pointing_to_another_object_reads_as_null_if_undefined() {
+    // La xref dice que el objeto 2 está donde está el 1, y el 2 no existe
+    // en el archivo: referencia a un objeto no definido (§7.3.10).
+    let pdf = with_offsets(b"1 0 obj 42 endobj\n", |start| vec![start, start]);
     let file = File::parse(pdf).unwrap();
     assert_eq!(*file.get(id(1)).unwrap(), Object::Integer(42));
-    let error = file.get(id(2)).unwrap_err();
+    assert_eq!(*file.get(id(2)).unwrap(), Object::Null);
+}
+
+#[test]
+fn entry_outside_the_file_reads_as_null_if_undefined() {
+    let pdf = with_offsets(b"1 0 obj 42 endobj\n", |start| vec![start, 1 << 30]);
+    let file = File::parse(pdf).unwrap();
+    assert_eq!(*file.get(id(2)).unwrap(), Object::Null);
+}
+
+#[test]
+fn broken_object_at_its_offset_is_still_an_error() {
+    // El objeto 2 existe donde dice la xref, pero está mal formado: eso no
+    // se disimula como `null`.
+    let pdf = with_offsets(b"1 0 obj 42 endobj\n2 0 obj << /A ) >> endobj\n", |start| {
+        vec![start, start + 18]
+    });
+    let file = File::parse(pdf).unwrap();
+    assert_eq!(*file.get(id(1)).unwrap(), Object::Integer(42));
     assert_eq!(
-        error.kind(),
-        &SyntaxErrorKind::ObjectMismatch {
-            expected: id(2),
-            found: id(1)
-        }
+        file.get(id(2)).unwrap_err().kind(),
+        &SyntaxErrorKind::UnexpectedByte(b')')
     );
-    assert_eq!(error.offset(), offset);
 }
 
 #[test]
@@ -221,6 +247,36 @@ fn structural_errors_on_open() {
 }
 
 #[test]
+fn invalid_header_is_tolerated_when_the_rest_is_readable() {
+    let minimal = open("minimal.pdf").bytes().to_vec();
+    assert!(minimal.starts_with(b"%PDF-1.7\n"));
+    // Mismo tamaño que la cabecera original: los offsets siguen valiendo.
+    for header in [&b"%XYZ-1.7"[..], b"%PDF-1.x", b"%PDF-9.9"] {
+        let mut bytes = minimal.clone();
+        bytes[..header.len()].copy_from_slice(header);
+        let file = File::parse(bytes).unwrap_or_else(|e| panic!("{header:?}: {e}"));
+        assert_eq!(file.version(), Version::PDF_1_7, "{header:?}");
+        assert_eq!(file.header().offset, 0, "{header:?}");
+        assert!(!file.is_recovered(), "{header:?}");
+        assert_eq!(content_of(&file), content_of(&open("minimal.pdf")));
+    }
+}
+
+#[test]
+fn catalog_written_directly_in_the_trailer_is_accepted() {
+    // Sin cabecera válida ni xref, y con `/Root` directo en el trailer.
+    let file = File::parse(
+        b"%PDF-1.\n1 0 obj\n<</Type/Pages/Kids[]/Count 0>>\nendobj\n\
+          trailer<</Root<</Pages 1 0 R>>>>"
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(file.is_recovered());
+    let root = file.trailer().get(b"Root").unwrap().as_dict().unwrap();
+    assert_eq!(root.get(b"Pages").unwrap().as_reference(), Some(id(1)));
+}
+
+#[test]
 fn file_can_be_shared_across_threads() {
     let file = Arc::new(open("incremental.pdf"));
     let handles: Vec<_> = (0..4)
@@ -235,4 +291,45 @@ fn file_can_be_shared_across_threads() {
             b"BT /F1 24 Tf 72 720 Td (Editado) Tj ET"
         );
     }
+}
+
+#[test]
+fn many_streams_without_endstream_load_in_linear_time() {
+    // 20 000 streams con /Length incorrecto y sin `endstream`: buscarlo de
+    // forma lineal en cada uno costaría ~10^10 comparaciones.
+    const COUNT: u32 = 20_000;
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for number in 1..=COUNT {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(
+            format!("{number} 0 obj << /Length 999999 >> stream\nxx\nendobj\n").as_bytes(),
+        );
+    }
+    let xref_offset = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", COUNT + 1).as_bytes());
+    for offset in &offsets {
+        pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} >>\nstartxref\n{xref_offset}\n%%EOF\n",
+            COUNT + 1
+        )
+        .as_bytes(),
+    );
+
+    let start = std::time::Instant::now();
+    let file = File::parse(pdf).unwrap();
+    for number in 1..=COUNT {
+        assert_eq!(
+            file.get(id(number)).unwrap_err().kind(),
+            &SyntaxErrorKind::UnterminatedStream
+        );
+    }
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(10),
+        "took {:?}",
+        start.elapsed()
+    );
 }

@@ -16,6 +16,14 @@ scripts/check.sh --full   # además cargo-deny
 
 En Windows se puede ejecutar desde Git Bash o WSL.
 
+Si el cambio toca el parser o los filtros, pasa también el corpus externo y
+compara los benchmarks con `main` (ver [docs/rendimiento.md](docs/rendimiento.md)):
+
+```sh
+scripts/corpus.sh fetch && scripts/corpus.sh run
+cargo bench -p pdfu-syntax
+```
+
 ## Definition of Done
 
 Un cambio (y por extensión un hito) está terminado cuando:

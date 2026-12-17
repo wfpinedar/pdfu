@@ -19,7 +19,8 @@ apps/
   pdfu-gui/        aplicación de escritorio (iced)
 tests/fixtures/    PDFs de prueba compartidos
 fuzz/              fuzz targets (cargo-fuzz)
-docs/              arquitectura y decisiones (ADR)
+scripts/           comprobaciones locales y corpus externo
+docs/              arquitectura, decisiones (ADR) y rendimiento
 ```
 
 ## Requisitos
@@ -40,4 +41,5 @@ scripts/check.sh                               # comprobaciones de la CI en loca
 - [Hoja de ruta e hitos](ROADMAP.md)
 - [Arquitectura](docs/architecture.md)
 - [Decisiones (ADR)](docs/adr/)
+- [Rendimiento: benchmarks y corpus](docs/rendimiento.md)
 - [Guía de contribución](CONTRIBUTING.md)

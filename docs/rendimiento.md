@@ -1,0 +1,145 @@
+# Rendimiento y robustez: benchmarks, corpus y fuzzing
+
+Tres herramientas vigilan que la capa sintáctica sea rápida y no se rompa con
+PDFs reales. Ninguna versiona archivos grandes en el repositorio.
+
+## Benchmarks (`criterion`)
+
+```sh
+cargo bench -p pdfu-syntax                      # completo (~2 min)
+cargo bench -p pdfu-syntax -- --quick           # rápido, menos preciso
+cargo bench -p pdfu-syntax -- open/             # solo un grupo
+```
+
+Los PDFs se generan en memoria al empezar ([benches/syntax.rs](../crates/pdfu-syntax/benches/syntax.rs)),
+de forma determinista:
+
+| PDF | Contenido |
+|---|---|
+| `classic-1000` | 1000 páginas, xref clásica, un stream de contenido por página |
+| `modern-1000` | Las mismas páginas en object streams (100 objetos por stream) con xref stream Flate + PNG Up |
+| `xref-100k` | Xref clásica de 100 000 entradas |
+
+| Grupo | Qué mide |
+|---|---|
+| `open/*` | `File::parse`: cabecera, `startxref`, xref y trailer (sin cargar objetos) |
+| `load-all-objects/*` | `File::parse` y después todos los objetos de la xref |
+| `recover/*` | Apertura sin `startxref`: escaneo y reconstrucción de la xref |
+| `decode/flate` | `FlateDecode` de 1 MiB de contenido típico |
+
+Para comparar un cambio, `criterion` guarda una línea base con nombre:
+
+```sh
+git switch main && cargo bench -p pdfu-syntax -- --save-baseline main
+git switch mi-rama && cargo bench -p pdfu-syntax -- --baseline main
+```
+
+La CI ejecuta los benchmarks en modo rápido en cada push a `main` y deja los
+tiempos en el resumen del job. Los runners compartidos tienen mucho ruido: son
+una referencia, no una compuerta.
+
+### Referencia (diciembre de 2026)
+
+`--quick`, máquina de desarrollo en reposo (Windows, `x86_64-pc-windows-gnu`).
+Con otros programas consumiendo CPU, los mismos benchmarks salen hasta el
+doble de lentos: compara siempre dos ejecuciones en las mismas condiciones, y
+usa `decode/flate` (que casi nunca cambia) como control del ruido.
+
+| Benchmark | Tiempo |
+|---|---|
+| `open/classic-1000` | 386 µs |
+| `open/modern-1000` | 323 µs |
+| `open/xref-100k` | 19.8 ms |
+| `load-all-objects/classic-1000` | 10.5 ms |
+| `load-all-objects/modern-1000` | 9.25 ms |
+| `recover/classic-1000` | 4.75 ms |
+| `recover/modern-1000` | 2.55 ms |
+| `decode/flate` | 839 µs (1.2 GiB/s) |
+
+## Corpus externo de regresión
+
+```sh
+scripts/corpus.sh fetch    # descarga en corpus/ (unos 160 MB, ignorado por git)
+scripts/corpus.sh run      # lo recorre; falla si se abre menos del 99 %
+```
+
+`fetch` hace un checkout parcial (`sparse-checkout`, sin historia) de dos
+repositorios fijados a un commit, para que los resultados sean reproducibles:
+
+| Fuente | Contenido |
+|---|---|
+| [pdf.js](https://github.com/mozilla/pdf.js) `test/pdfs` | ~1100 PDFs de regresión de Firefox: muchos rotos a propósito, fuzzeados o con productores raros |
+| [py-pdf/sample-files](https://github.com/py-pdf/sample-files) | PDFs variados de productores conocidos |
+
+Los archivos no se redistribuyen: cada uno conserva la licencia de su proyecto.
+Para cambiar de versión, se actualiza el commit en el script (la caché de la CI
+depende del contenido del script, así que se renueva sola).
+
+`run` ejecuta el ejemplo [`corpus`](../crates/pdfu-syntax/examples/corpus.rs)
+en modo release. Por cada archivo, en paralelo: `File::parse`, todos los
+objetos de la xref (también los comprimidos) y todos los streams
+decodificados, con `catch_unwind` para que un pánico se informe como bug en vez
+de abortar. Clasifica cada archivo:
+
+- **Fatal:** `File::parse` falla. Es lo que mide el criterio de salida de M1.
+- **Abierto**, con o sin objetos ilegibles; los errores se agrupan por clase,
+  con un archivo de ejemplo por clase para depurar con `pdfu objects`.
+- **Cifrado:** su trailer tiene `/Encrypt`. Sus streams no se pueden decodificar
+  hasta M2, así que sus errores no se cuentan.
+- **Pánico:** siempre es un bug, y hace fallar la ejecución.
+
+La CI lo ejecuta en cada push y pull request (job `corpus`).
+
+También se puede usar con cualquier carpeta: `cargo run --release -p
+pdfu-syntax --example corpus -- ~/Documentos`.
+
+### Resultados al cerrar M1
+
+1173 PDFs (pdf.js `79cabe36`, py-pdf `ef81aaf7`), mismos resultados en Linux
+y Windows:
+
+| Resultado | Archivos |
+|---|---|
+| **Abiertos** | **1170 (99,74 %)** |
+| · sin ningún error en objetos ni streams | 1137 (96,93 %) |
+| · con la xref reconstruida | 29 |
+| · cifrados (se decodificarán en M2) | 27 |
+| · con algún objeto o stream ilegible | 12 |
+| Fatales | 3 |
+| Pánicos | 0 |
+
+Los 3 fatales son archivos destruidos a propósito: un linealizado truncado sin
+catálogo (`REDHAT-1531897-0`), un catálogo cuyo diccionario no se cierra
+(`bug1020226`) y un catálogo mutilado por un fuzzer (`poppler-742-0-fuzzed`).
+El último se abriría con un parser de objetos más tolerante (pendiente en M2).
+
+Los objetos ilegibles de archivos abiertos se reparten entre streams corruptos
+de archivos fuzzeados, el filtro `/BrotliDecode` (aún no estándar; 4 archivos)
+y diccionarios con sintaxis rota (nombres con espacios, `)` sueltos).
+
+Recorrer el corpus completo (125 000 objetos, todos los streams decodificados)
+lleva unos 5 s en release con 16 hilos; el archivo más lento, menos de 0,7 s.
+
+## Fuzzing
+
+```sh
+cd fuzz
+cargo +nightly fuzz run parse_file -- -max_total_time=900
+```
+
+Targets: `parse_header`, `parse_object`, `parse_file` (abre, carga todos los
+objetos y decodifica los streams con un límite de 16 MiB) y `decode_filters`.
+En la CI corren 60 s por target en cada push y 15 minutos los lunes. Como
+semilla de `parse_file` se usan los fixtures y los PDFs de menos de 64 KiB del
+corpus externo.
+
+### Resultados al cerrar M1
+
+En Linux (WSL, nightly), sin ningún fallo:
+
+| Target | Tiempo | Ejecuciones |
+|---|---|---|
+| `parse_file` (918 semillas) | 15 min | 181 000 |
+| `parse_object` | 5 min | 2,1 M |
+| `decode_filters` | 5 min | 3,4 M |
+| `parse_header` | 1 min | 1,5 M |

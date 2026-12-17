@@ -7,10 +7,10 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use crate::error::{SyntaxError, SyntaxErrorKind};
 use crate::filter::{DecodeLimits, Decoded, FilterStep, decode};
-use crate::header::{Header, Version, parse_header};
+use crate::header::{Header, MARKER, Version, parse_header};
 use crate::object::{Dictionary, Name, Object, ObjectId, Stream};
 use crate::objstm::ObjectStream;
-use crate::parser::Parser;
+use crate::parser::{Parser, endstream_positions};
 use crate::recovery::{Scan, scan};
 use crate::xref::{CHAIN_KEYS, STREAM_KEYS, Xref, XrefEntry, find_startxref, read_xref_chain};
 
@@ -41,6 +41,9 @@ pub struct File {
     object_streams: Mutex<HashMap<u32, Arc<ObjectStream>>>,
     /// Escaneo de objetos del archivo, hecho solo si hace falta.
     scan: OnceLock<Scan>,
+    /// Posiciones de todos los `endstream`, calculadas la primera vez que un
+    /// stream tiene `/Length` incorrecto.
+    endstreams: OnceLock<Vec<usize>>,
     /// La xref se reconstruyó escaneando el archivo.
     recovered: bool,
 }
@@ -52,13 +55,40 @@ impl File {
     /// `/Root`, la xref se reconstruye escaneando el archivo (ver
     /// [`File::is_recovered`]).
     ///
+    /// Un archivo sin cabecera `%PDF-x.y` válida se abre igualmente si tiene
+    /// una xref legible o un catálogo localizable, como hacen los lectores
+    /// habituales; su versión se toma como 1.7.
+    ///
     /// # Errors
     ///
-    /// Cabecera inválida, o xref ilegible y sin catálogo localizable al
-    /// escanear (se devuelve el error de la xref).
+    /// Xref ilegible y sin catálogo localizable al escanear: se devuelve el
+    /// error de la cabecera si era inválida y, si no, el de la xref.
     pub fn parse(data: impl Into<Arc<[u8]>>) -> Result<Self, SyntaxError> {
         let data = data.into();
-        let header = parse_header(&data)?;
+        let error = match parse_header(&data) {
+            Ok(header) => return Self::open(data, header),
+            Err(error) => error,
+        };
+        // Sin cabecera, o con una ilegible: se asume 1.7 en el sitio del
+        // marcador, si lo hay.
+        let offset = match error.kind() {
+            SyntaxErrorKind::MissingHeader => 0,
+            _ => error.offset().saturating_sub(MARKER.len()),
+        };
+        let header = Header {
+            version: Version::PDF_1_7,
+            offset,
+        };
+        match Self::open(data, header) {
+            Ok(file) => {
+                tracing::warn!(%error, "invalid header, assuming PDF 1.7");
+                Ok(file)
+            }
+            Err(_) => Err(error),
+        }
+    }
+
+    fn open(data: Arc<[u8]>, header: Header) -> Result<Self, SyntaxError> {
         let read = find_startxref(&data)
             .and_then(|startxref| read_xref_chain(&data, startxref, header.offset));
 
@@ -87,6 +117,7 @@ impl File {
             cache: Mutex::default(),
             object_streams: Mutex::default(),
             scan: OnceLock::new(),
+            endstreams: OnceLock::new(),
             recovered: false,
         }
     }
@@ -185,19 +216,23 @@ impl File {
         Some(file)
     }
 
-    /// `root` es una referencia a un catálogo (`/Type /Catalog` o `/Pages`).
+    /// `root` es un catálogo (`/Type /Catalog` o `/Pages`): normalmente una
+    /// referencia, aunque algunos productores lo escriben directo en el
+    /// trailer.
     fn is_catalog(&self, root: Option<&Object>) -> bool {
-        let Some(Object::Reference(id)) = root else {
-            return false;
+        let is_catalog = |dict: &Dictionary| {
+            dict.get(b"Type")
+                .and_then(Object::as_name)
+                .is_some_and(|name| name.as_bytes() == b"Catalog")
+                || dict.contains_key(b"Pages")
         };
-        self.get(*id).is_ok_and(|object| {
-            object.as_dict().is_some_and(|dict| {
-                dict.get(b"Type")
-                    .and_then(Object::as_name)
-                    .is_some_and(|name| name.as_bytes() == b"Catalog")
-                    || dict.contains_key(b"Pages")
-            })
-        })
+        match root {
+            Some(Object::Reference(id)) => self
+                .get(*id)
+                .is_ok_and(|object| object.as_dict().is_some_and(is_catalog)),
+            Some(Object::Dictionary(dict)) => is_catalog(dict),
+            _ => false,
+        }
     }
 
     /// La xref se reconstruyó escaneando el archivo, porque la original no
@@ -212,7 +247,7 @@ impl File {
         self.header
     }
 
-    /// Versión declarada en la cabecera.
+    /// Versión declarada en la cabecera (1.7 si no había cabecera válida).
     pub fn version(&self) -> Version {
         self.header.version
     }
@@ -395,10 +430,11 @@ impl File {
             let parsed = match entry {
                 Some(XrefEntry::InUse { offset, .. }) => self
                     .parse_object_at(id, offset, stack)
-                    .or_else(|error| self.parse_rescanned(id, offset, stack).ok_or(error)),
+                    .or_else(|error| self.parse_rescanned(id, Some(offset), error, stack)),
                 Some(XrefEntry::Compressed { stream, index }) => self
                     .object_stream(stream, stack)
-                    .and_then(|objstm| objstm.object(id.number, index)),
+                    .and_then(|objstm| objstm.object(id.number, index))
+                    .or_else(|error| self.parse_rescanned(id, None, error, stack)),
                 _ => Ok(Object::Null),
             };
             stack.pop();
@@ -411,22 +447,43 @@ impl File {
         Ok(Arc::clone(self.cache().entry(id).or_insert(object)))
     }
 
-    /// Último recurso para un objeto cuyo offset en la xref no sirve: buscarlo
-    /// en el escaneo del archivo (se hace una sola vez, al primer fallo).
+    /// Último recurso para un objeto que no se pudo leer donde dice la xref
+    /// (`error`): buscarlo en el escaneo del archivo, que se hace una sola
+    /// vez, al primer fallo. `xref_offset` es el offset de una entrada en uso;
+    /// `None` para una comprimida cuyo object stream no sirve (hay
+    /// productores que declaran comprimidos objetos que escribieron sueltos).
+    ///
+    /// Si el offset de una entrada en uso apunta a otro objeto o fuera del
+    /// archivo y el escaneo confirma que el objeto no está definido en
+    /// ninguna parte, es una referencia a un objeto inexistente: se lee como
+    /// `null` (§7.3.10), igual que en los lectores habituales. En cualquier
+    /// otro caso se devuelve `error`.
     fn parse_rescanned(
         &self,
         id: ObjectId,
-        offset: usize,
+        xref_offset: Option<usize>,
+        error: SyntaxError,
         stack: &mut Vec<ObjectId>,
-    ) -> Option<Object> {
-        let found = self
-            .scan
-            .get_or_init(|| scan(&self.data))
-            .offset_of(id)
-            .filter(|&found| found != offset)?;
-        let object = self.parse_indirect_at(id, found, stack).ok()?;
-        tracing::warn!(%id, xref_offset = offset, found, "object found by scanning the file");
-        Some(object)
+    ) -> Result<Object, SyntaxError> {
+        let scan = self.scan.get_or_init(|| scan(&self.data));
+        match scan.offset_of(id) {
+            Some(found) if Some(found) != xref_offset => {
+                let object = self
+                    .parse_indirect_at(id, found, stack)
+                    .map_err(|_| error)?;
+                tracing::warn!(%id, ?xref_offset, found, "object found by scanning the file");
+                Ok(object)
+            }
+            None if xref_offset.is_some_and(|offset| {
+                matches!(error.kind(), SyntaxErrorKind::ObjectMismatch { .. })
+                    || offset >= self.data.len()
+            }) =>
+            {
+                tracing::warn!(%id, ?xref_offset, "object not defined in the file, read as null");
+                Ok(Object::Null)
+            }
+            Some(_) | None => Err(error),
+        }
     }
 
     /// Object stream `number`, decodificado y cacheado.
@@ -519,8 +576,17 @@ impl File {
                 .and_then(|object| object.as_integer())
                 .and_then(|length| usize::try_from(length).ok())
         };
+        let find_endstream = |start: usize| {
+            let index = self
+                .endstreams
+                .get_or_init(|| endstream_positions(&self.data));
+            index
+                .get(index.partition_point(|&pos| pos < start))
+                .copied()
+        };
         let (found, object) = Parser::at(&self.data, offset)
             .with_length_resolver(&mut resolve_length)
+            .with_endstream_finder(&find_endstream)
             .parse_indirect_object()?;
         if found != id {
             return Err(SyntaxError::new(

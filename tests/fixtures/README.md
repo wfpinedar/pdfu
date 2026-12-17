@@ -27,6 +27,7 @@ válidos): los versionados en git son la referencia.
 | `broken-incremental.pdf` | `incremental.pdf` con el último `startxref` fuera del archivo: al reconstruir ganan las definiciones más recientes |
 | `shifted-offsets.pdf` | Xref legible con todos los offsets desplazados 18 bytes (línea insertada tras la cabecera): cada objeto se busca escaneando |
 | `broken-objstm.pdf` | PDF 1.5 con el catálogo dentro de un object stream, `startxref` fuera del archivo y un xref stream sin `/Root` (solo `/Info`) |
+| `missing-objstm.pdf` | PDF 1.5 cuyo xref stream declara el objeto 5 comprimido en un object stream (9) que no existe; el objeto está escrito suelto y se encuentra escaneando |
 | `lzw-libtiff.bin` | Datos LZW producidos por libtiff (no es un PDF). Lo genera [`lzw_libtiff.py`](lzw_libtiff.py), que necesita Pillow |
 
 Para añadir un caso: amplía `generate.py`, regenera, documéntalo aquí y

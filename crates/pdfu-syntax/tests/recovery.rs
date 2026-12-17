@@ -1,7 +1,7 @@
 //! Recuperación de archivos dañados de punta a punta (fixtures generados por
 //! `tests/fixtures/generate.py`).
 
-use pdfu_syntax::{File, Object, ObjectId, PdfString, SyntaxErrorKind, XrefEntry};
+use pdfu_syntax::{File, Name, Object, ObjectId, PdfString, SyntaxErrorKind, XrefEntry};
 
 const CONTENT: &[u8] = b"BT /F1 24 Tf 72 720 Td (Hola, pdfu) Tj ET";
 
@@ -90,6 +90,28 @@ fn shifted_offsets_are_fixed_object_by_object() {
     assert!(!file.is_recovered());
     assert_catalog(&file);
     assert_eq!(content(&file), CONTENT);
+}
+
+#[test]
+fn compressed_entry_without_its_object_stream_is_found_by_scanning() {
+    let file = open("missing-objstm.pdf");
+
+    assert!(!file.is_recovered());
+    assert_eq!(
+        file.xref().get(5),
+        Some(XrefEntry::Compressed {
+            stream: 9,
+            index: 0
+        })
+    );
+    let font = file.get(id(5)).unwrap();
+    assert_eq!(
+        font.as_dict()
+            .and_then(|d| d.get(b"BaseFont"))
+            .and_then(Object::as_name)
+            .map(Name::as_bytes),
+        Some(&b"Helvetica"[..])
+    );
 }
 
 #[test]

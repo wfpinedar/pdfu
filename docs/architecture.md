@@ -78,5 +78,5 @@ dirección de dependencias se refleja en esta tabla.
 | Flujo de la app | `crates/pdfu-app/tests/` | shell mínimo sin ventana |
 | Fuzzing | `fuzz/` | `cargo-fuzz` (nightly, en CI) |
 | Regresión visual | M3 | PNG de referencia con tolerancia |
-| Corpus real | M1 | PDFs externos no versionados |
-| Rendimiento | M1 | `criterion` |
+| Corpus real | `scripts/corpus.sh` | PDFs externos no versionados ([rendimiento.md](rendimiento.md)) |
+| Rendimiento | `crates/*/benches/` | `criterion` ([rendimiento.md](rendimiento.md)) |

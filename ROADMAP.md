@@ -8,20 +8,20 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 
 ## Dónde estamos
 
-> **Hito actual: M1, Capa sintáctica (🚧).** M0 cerrado con la CI en verde.
-> Entregas 1 a 5 de M1 hechas: se leen PDFs modernos de punta a punta y se
-> recuperan los que tienen la xref rota. Con 66 PDFs reales: 62 se leen
-> enteros (uno de ellos reconstruido), 3 están cifrados (M2) y 1 no es un
-> PDF. **Siguiente entrega:** benchmarks y corpus externo, para cerrar M1.
+> **Hito actual: M2, Modelo de documento (⏳).** M1 cerrado: la capa
+> sintáctica lee PDFs modernos y rotos de punta a punta. Con el corpus externo
+> (1173 PDFs de pdf.js y py-pdf) se abre el 99,74 % sin errores fatales y sin
+> ningún pánico, y el fuzzing corrió 15 minutos sin fallos. Ver
+> [docs/rendimiento.md](docs/rendimiento.md).
 >
-> **Siguiente: M2, Modelo de documento.**
+> **Siguiente entrega:** catálogo y árbol de páginas.
 >
-> _Última actualización: 2026-12-16_
+> _Última actualización: 2026-12-17_
 
 | Hito | Nombre | Estado | Versión |
 |---|---|---|---|
 | M0 | Fundaciones | ✅ | |
-| M1 | Capa sintáctica (parser propio) | 🚧 | |
+| M1 | Capa sintáctica (parser propio) | ✅ | |
 | M2 | Modelo de documento | ⏳ | |
 | M3 | Renderizado v1 | ⏳ 🔀 | |
 | M4 | Visor en la GUI | ⏳ | |
@@ -61,7 +61,7 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 
 **Criterio de salida:** CI en verde en `main`.
 
-## M1 · Capa sintáctica (parser propio) 🚧
+## M1 · Capa sintáctica (parser propio) ✅
 
 **Objetivo:** leer cualquier PDF real a nivel de objetos, sin pánicos y con
 carga perezosa. Ver [ADR 0002](docs/adr/0002-parser-propio.md).
@@ -104,12 +104,14 @@ carga perezosa. Ver [ADR 0002](docs/adr/0002-parser-propio.md).
 - [x] Offsets incorrectos en una xref legible: cada objeto se busca en el escaneo
 - [x] `File::is_recovered` y aviso en la CLI. Caso real resuelto: `startxref` desplazado tras convertir finales de línea
 
-**Entregas siguientes**
-- [ ] Benchmarks con `criterion` (archivo de 1000 páginas, xref grande)
-- [ ] Endurecer costes ante entrada hostil: la búsqueda de `endstream` del parser es cuadrática si muchos streams no lo tienen (el escaneo de recuperación ya es lineal)
-- [ ] Corpus externo de regresión (pdf.js, PDFs rotos) con un script de descarga no versionado
+**Entrega 6 ✅**
+- [x] Benchmarks con `criterion`: apertura, carga de todos los objetos y reconstrucción de PDFs de 1000 páginas (clásico y moderno), xref de 100 000 entradas y Flate. Ver [docs/rendimiento.md](docs/rendimiento.md)
+- [x] Endurecer costes ante entrada hostil: la búsqueda de `endstream` del parser usa un índice calculado una vez (antes era cuadrática con muchos streams sin `endstream`)
+- [x] Corpus externo de regresión (pdf.js y py-pdf, 1173 PDFs fijados a un commit): `scripts/corpus.sh` y job `corpus` en la CI
+- [x] Tolerancias halladas con el corpus: cabecera ausente o ilegible, `/Root` directo, `58endobj`, objetos inexistentes como `null` (§7.3.10) y objetos declarados comprimidos que están sueltos
 
 **Criterio de salida:** el 99 % o más del corpus se abre sin errores fatales y el fuzzing corre 15 minutos sin fallos.
+✅ Cumplido el 2026-12-17: 1170 de 1173 (99,74 %), 0 pánicos; `parse_file` 15 min (181 000 ejecuciones) y el resto de targets sin fallos.
 
 ## M2 · Modelo de documento ⏳
 
@@ -121,6 +123,7 @@ carga perezosa. Ver [ADR 0002](docs/adr/0002-parser-propio.md).
 - [ ] Marcadores (outline), destinos y árboles de nombres
 - [ ] Descifrado de solo lectura (Standard Security Handler: RC4 y AES-128/256 con RustCrypto). Muchos PDFs reales usan contraseña vacía
 - [ ] `pdfu info` ampliado: páginas, metadatos y marcadores (salida de texto y `--json`)
+- [ ] Parser de objetos más tolerante, como pdf.js: saltar tokens inválidos dentro de diccionarios y arrays. Casos del corpus: nombres con espacios (`/Arial,Unicode MS`), `)` sueltos y `26  R` sin generación; con eso se abriría uno de los 3 fatales
 
 **Criterio de salida:** número de páginas y metadatos correctos en todo el corpus.
 
@@ -209,6 +212,7 @@ Entregables:
 - [ ] Deduplicar objetos y eliminar los no usados
 - [ ] Subconjuntos de fuentes (`subsetter`)
 - [ ] Object streams y linearización (opcional)
+- [ ] Filtro `/BrotliDecode` (leer y escribir) cuando su incorporación a ISO 32000 sea firme; ya aparece en 4 PDFs de prueba de pdf.js
 
 ## M13 · OCR ⏳
 

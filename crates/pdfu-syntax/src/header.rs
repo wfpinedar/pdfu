@@ -4,7 +4,7 @@ use std::fmt;
 
 use crate::error::{SyntaxError, SyntaxErrorKind};
 
-const MARKER: &[u8] = b"%PDF-";
+pub(crate) const MARKER: &[u8] = b"%PDF-";
 
 /// Bytes iniciales donde se busca la cabecera.
 ///
