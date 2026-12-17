@@ -110,4 +110,9 @@ pub enum SyntaxErrorKind {
     /// inicio de sus datos.
     #[error("cannot decode stream: {0}")]
     Filter(FilterError),
+    /// Stream cifrado que no se puede descifrar: falta la contraseña, el
+    /// cifrado no está soportado o su filtro `/Crypt` es desconocido (ver
+    /// [`crate::File::encryption`]). El offset es el del inicio de sus datos.
+    #[error("encrypted stream cannot be decrypted")]
+    EncryptedData,
 }

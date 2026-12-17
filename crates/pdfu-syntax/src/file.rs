@@ -1,12 +1,14 @@
 //! Archivo PDF abierto a nivel de objetos, con carga perezosa.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
+use crate::crypt::{Encryption, Security};
 use crate::error::{SyntaxError, SyntaxErrorKind};
-use crate::filter::{DecodeLimits, Decoded, FilterStep, decode};
+use crate::filter::{DecodeLimits, Decoded, FilterStep, decode_cow};
 use crate::header::{Header, MARKER, Version, parse_header};
 use crate::object::{Dictionary, Name, Object, ObjectId, Stream};
 use crate::objstm::ObjectStream;
@@ -46,6 +48,8 @@ pub struct File {
     endstreams: OnceLock<Vec<usize>>,
     /// La xref se reconstruyó escaneando el archivo.
     recovered: bool,
+    /// Descifrado, si el trailer tiene `/Encrypt`.
+    security: Option<Security>,
 }
 
 impl File {
@@ -60,14 +64,51 @@ impl File {
     /// una xref legible o un catálogo localizable, como hacen los lectores
     /// habituales; su versión se toma como 1.7.
     ///
+    /// Un archivo cifrado se abre con la contraseña de usuario vacía, la
+    /// habitual. Si no es la suya, se abre igualmente, pero sin descifrar:
+    /// ver [`File::encryption`] y [`File::parse_with_password`].
+    ///
     /// # Errors
     ///
     /// Xref ilegible y sin catálogo localizable al escanear: se devuelve el
     /// error de la cabecera si era inválida y, si no, el de la xref.
     pub fn parse(data: impl Into<Arc<[u8]>>) -> Result<Self, SyntaxError> {
+        Self::parse_with_password(data, "")
+    }
+
+    /// Como [`File::parse`], probando `password` como contraseña de usuario
+    /// y, si no lo es, como contraseña de propietario. En archivos sin
+    /// cifrar se ignora.
+    ///
+    /// Una contraseña incorrecta no es un error: el archivo queda en estado
+    /// [`EncryptionStatus::PasswordRequired`](crate::EncryptionStatus::PasswordRequired).
+    ///
+    /// # Errors
+    ///
+    /// Los de [`File::parse`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), pdfu_syntax::SyntaxError> {
+    /// use pdfu_syntax::{EncryptionStatus, File};
+    ///
+    /// # let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/encrypted-rc4-128.pdf")).unwrap();
+    /// let locked = File::parse(bytes.clone())?;
+    /// assert_eq!(locked.encryption().unwrap().status(), &EncryptionStatus::PasswordRequired);
+    ///
+    /// let file = File::parse_with_password(bytes, "usuario")?;
+    /// assert_eq!(file.encryption().unwrap().status(), &EncryptionStatus::UserPassword);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn parse_with_password(
+        data: impl Into<Arc<[u8]>>,
+        password: &str,
+    ) -> Result<Self, SyntaxError> {
         let data = data.into();
         let error = match parse_header(&data) {
-            Ok(header) => return Self::open(data, header),
+            Ok(header) => return Self::open(data, header, password),
             Err(error) => error,
         };
         // Sin cabecera, o con una ilegible: se asume 1.7 en el sitio del
@@ -80,7 +121,7 @@ impl File {
             version: Version::PDF_1_7,
             offset,
         };
-        match Self::open(data, header) {
+        match Self::open(data, header, password) {
             Ok(file) => {
                 tracing::warn!(%error, "invalid header, assuming PDF 1.7");
                 Ok(file)
@@ -89,14 +130,17 @@ impl File {
         }
     }
 
-    fn open(data: Arc<[u8]>, header: Header) -> Result<Self, SyntaxError> {
+    fn open(data: Arc<[u8]>, header: Header, password: &str) -> Result<Self, SyntaxError> {
         let read = find_startxref(&data)
             .and_then(|startxref| read_xref_chain(&data, startxref, header.offset));
 
         match read {
             Ok((xref, trailer)) => {
-                let file = Self::new(data, header, xref, trailer);
-                if file.is_catalog(file.trailer.get(b"Root")) {
+                let mut file = Self::new(data, header, xref, trailer);
+                file.install_security(password);
+                // Sin la contraseña no se puede comprobar el catálogo si está
+                // en un object stream: se confía en la xref.
+                if file.is_locked() || file.is_catalog(file.trailer.get(b"Root")) {
                     return Ok(file);
                 }
                 // Una xref que se lee pero no lleva al catálogo suele tener
@@ -104,11 +148,11 @@ impl File {
                 tracing::warn!(
                     "/Root does not lead to a catalog, rebuilding the cross-reference table"
                 );
-                Ok(Self::reconstruct(Arc::clone(&file.data), header).unwrap_or(file))
+                Ok(Self::reconstruct(Arc::clone(&file.data), header, password).unwrap_or(file))
             }
             Err(error) => {
                 tracing::warn!(%error, "unreadable cross-reference table, rebuilding it");
-                Self::reconstruct(data, header).ok_or(error)
+                Self::reconstruct(data, header, password).ok_or(error)
             }
         }
     }
@@ -124,12 +168,61 @@ impl File {
             scan: OnceLock::new(),
             endstreams: OnceLock::new(),
             recovered: false,
+            security: None,
         }
     }
 
+    /// Si el trailer tiene `/Encrypt`, lee el diccionario de cifrado (aún sin
+    /// descifrar nada) y autentica `password`. Vacía las cachés: lo leído
+    /// hasta aquí no estaba descifrado.
+    fn install_security(&mut self, password: &str) {
+        let Some(entry) = self.trailer.get(b"Encrypt").cloned() else {
+            return;
+        };
+        let encrypt_id = entry.as_reference();
+        let stack = &mut Vec::new();
+        let security = match self.resolve_nested(&entry, 3, stack) {
+            // `/Encrypt null` o una referencia a un objeto inexistente.
+            Ok(Object::Null) => return,
+            Ok(Object::Dictionary(dict)) => {
+                let first_id = self
+                    .trailer
+                    .get(b"ID")
+                    .and_then(|id| self.resolve_nested(id, 1, stack).ok())
+                    .and_then(|id| {
+                        id.as_array()
+                            .and_then(|ids| ids.first())
+                            .and_then(Object::as_string)
+                            .map(|first| first.as_bytes().to_vec())
+                    })
+                    .unwrap_or_default();
+                Security::new(&dict, encrypt_id, &first_id, password)
+            }
+            Ok(_) | Err(_) => Security::unreadable(encrypt_id),
+        };
+        tracing::debug!(status = %security.info().status(), "encrypted file");
+        self.security = Some(security);
+        lock(&self.cache).clear();
+        lock(&self.object_streams).clear();
+    }
+
+    /// Cifrado, si el archivo lo está, con el resultado de autenticar la
+    /// contraseña.
+    pub fn encryption(&self) -> Option<&Encryption> {
+        self.security.as_ref().map(Security::info)
+    }
+
+    /// Cifrado y sin clave: la contraseña no se aceptó o el cifrado no está
+    /// soportado.
+    fn is_locked(&self) -> bool {
+        self.security.as_ref().is_some_and(Security::is_locked)
+    }
+
     /// Reconstruye la xref y el trailer escaneando el archivo. Devuelve
-    /// `None` si no encuentra un catálogo.
-    fn reconstruct(data: Arc<[u8]>, header: Header) -> Option<Self> {
+    /// `None` si no encuentra un catálogo (salvo que el archivo esté cifrado
+    /// y no se pueda descifrar: entonces el catálogo puede estar en un object
+    /// stream ilegible).
+    fn reconstruct(data: Arc<[u8]>, header: Header, password: &str) -> Option<Self> {
         let scan = scan(&data);
         let mut xref = Xref::default();
         xref.insert_if_absent(0, XrefEntry::Free);
@@ -158,8 +251,9 @@ impl File {
         file.recovered = true;
         file.scan = OnceLock::from(scan);
 
-        // Los objetos comprimidos solo aparecen dentro de sus object streams.
-        let mut compressed = Vec::new();
+        // Xref streams (candidatos a trailer) y object streams. Los
+        // diccionarios de stream se leen sin descifrar: no hace falta.
+        let mut object_streams = Vec::new();
         for (id, offset) in objects {
             let Some(stream) = file.get(id).ok().and_then(|o| o.as_stream().cloned()) else {
                 continue;
@@ -171,22 +265,9 @@ impl File {
                 .map(Name::as_bytes)
             {
                 Some(b"XRef") => trailers.push((offset, stream.dict)),
-                Some(b"ObjStm") if id.generation == 0 => {
-                    if let Ok(objstm) = file.object_stream(id.number, &mut Vec::new()) {
-                        compressed.extend(
-                            objstm
-                                .numbers()
-                                .filter(|&(number, _)| number > 0)
-                                .map(|(number, index)| (number, id.number, index)),
-                        );
-                    }
-                }
+                Some(b"ObjStm") if id.generation == 0 => object_streams.push(id.number),
                 _ => {}
             }
-        }
-        for (number, stream, index) in compressed {
-            file.xref
-                .insert_if_absent(number, XrefEntry::Compressed { stream, index });
         }
 
         // Trailer: del más antiguo al más reciente; lo nuevo manda.
@@ -199,16 +280,41 @@ impl File {
                 }
             }
         }
+        // Con el trailer ya se sabe si hay que descifrar los object streams.
+        file.install_security(password);
+
+        // Los objetos comprimidos solo aparecen dentro de sus object streams.
+        let mut compressed = Vec::new();
+        for number in object_streams {
+            if let Ok(objstm) = file.object_stream(number, &mut Vec::new()) {
+                compressed.extend(
+                    objstm
+                        .numbers()
+                        .filter(|&(object, _)| object > 0)
+                        .map(|(object, index)| (object, number, index)),
+                );
+            }
+        }
+        for (number, stream, index) in compressed {
+            file.xref
+                .insert_if_absent(number, XrefEntry::Compressed { stream, index });
+        }
 
         if !file.is_catalog(file.trailer.get(b"Root")) {
             let ids: Vec<ObjectId> = file.xref.iter().filter_map(entry_id).collect();
             let catalog = ids
                 .into_iter()
                 .filter(|&id| file.is_catalog(Some(&Object::Reference(id))))
-                .last()?;
-            tracing::warn!(%catalog, "using a catalog found by scanning as /Root");
-            file.trailer
-                .insert(Name::from("Root"), Object::Reference(catalog));
+                .last();
+            match catalog {
+                Some(catalog) => {
+                    tracing::warn!(%catalog, "using a catalog found by scanning as /Root");
+                    file.trailer
+                        .insert(Name::from("Root"), Object::Reference(catalog));
+                }
+                None if file.is_locked() => {}
+                None => return None,
+            }
         }
         let size = file
             .xref
@@ -273,6 +379,7 @@ impl File {
     }
 
     /// Datos codificados (sin aplicar filtros) de un stream de este archivo.
+    /// En un archivo cifrado siguen cifrados.
     ///
     /// Devuelve `None` si el rango no pertenece a este archivo.
     pub fn raw_stream_data(&self, stream: &Stream) -> Option<&[u8]> {
@@ -283,13 +390,16 @@ impl File {
     /// `/DecodeParms`, con los límites por defecto.
     ///
     /// La cadena se detiene en los códecs de imagen (ver [`Decoded::remaining`]).
-    /// No descifra: los archivos cifrados llegan en M2.
+    /// En un archivo cifrado, los datos se descifran antes de aplicar los
+    /// filtros.
     ///
     /// # Errors
     ///
     /// El stream no pertenece a este archivo, sus entradas de filtro no se
-    /// pueden leer o los datos no se pueden decodificar
-    /// ([`SyntaxErrorKind::Filter`], con el offset del inicio de los datos).
+    /// pueden leer, los datos no se pueden decodificar
+    /// ([`SyntaxErrorKind::Filter`]) o están cifrados y no se pueden
+    /// descifrar ([`SyntaxErrorKind::EncryptedData`]); con el offset del
+    /// inicio de los datos.
     ///
     /// # Examples
     ///
@@ -336,8 +446,15 @@ impl File {
         let params = self.resolve_filter_entry(stream.dict.get(b"DecodeParms"), stack)?;
 
         let filter_error = |error| SyntaxError::new(SyntaxErrorKind::Filter(error), offset);
-        let steps = FilterStep::chain(filter.as_ref(), params.as_ref()).map_err(filter_error)?;
-        decode(raw, &steps, limits).map_err(filter_error)
+        let mut steps =
+            FilterStep::chain(filter.as_ref(), params.as_ref()).map_err(filter_error)?;
+        let data = match &self.security {
+            Some(security) => security
+                .stream_data(stream, &mut steps, raw)
+                .ok_or_else(|| SyntaxError::new(SyntaxErrorKind::EncryptedData, offset))?,
+            None => Cow::Borrowed(raw),
+        };
+        decode_cow(data, &steps, limits).map_err(filter_error)
     }
 
     /// Deja sin referencias una entrada `/Filter` o `/DecodeParms`: el valor,
@@ -435,11 +552,18 @@ impl File {
             let parsed = match entry {
                 Some(XrefEntry::InUse { offset, .. }) => self
                     .parse_object_at(id, offset, stack)
-                    .or_else(|error| self.parse_rescanned(id, Some(offset), error, stack)),
-                Some(XrefEntry::Compressed { stream, index }) => self
+                    .or_else(|error| self.parse_rescanned(id, Some(offset), error, stack))
+                    .map(|object| self.decrypt(id, object)),
+                // Un object stream se descifra entero: sus objetos no.
+                Some(XrefEntry::Compressed { stream, index }) => match self
                     .object_stream(stream, stack)
                     .and_then(|objstm| objstm.object(id.number, index))
-                    .or_else(|error| self.parse_rescanned(id, None, error, stack)),
+                {
+                    Ok(object) => Ok(object),
+                    Err(error) => self
+                        .parse_rescanned(id, None, error, stack)
+                        .map(|object| self.decrypt(id, object)),
+                },
                 _ => Ok(Object::Null),
             };
             stack.pop();
@@ -450,6 +574,14 @@ impl File {
 
         let object = Arc::new(object);
         Ok(Arc::clone(self.cache().entry(id).or_insert(object)))
+    }
+
+    /// Descifra los strings de un objeto indirecto leído del archivo.
+    fn decrypt(&self, id: ObjectId, mut object: Object) -> Object {
+        if let Some(security) = &self.security {
+            security.decrypt_object(id, &mut object);
+        }
+        object
     }
 
     /// Último recurso para un objeto que no se pudo leer donde dice la xref
@@ -589,7 +721,7 @@ impl File {
                 .get(index.partition_point(|&pos| pos < start))
                 .copied()
         };
-        let (found, object) = Parser::at(&self.data, offset)
+        let (found, mut object) = Parser::at(&self.data, offset)
             .with_length_resolver(&mut resolve_length)
             .with_endstream_finder(&find_endstream)
             .parse_indirect_object()?;
@@ -601,6 +733,9 @@ impl File {
                 },
                 offset,
             ));
+        }
+        if let Object::Stream(stream) = &mut object {
+            stream.set_object_id(id);
         }
         Ok(object)
     }
@@ -632,6 +767,7 @@ impl fmt::Debug for File {
             .field("byte_len", &self.data.len())
             .field("xref_entries", &self.xref.len())
             .field("recovered", &self.recovered)
+            .field("encryption", &self.encryption())
             .finish_non_exhaustive()
     }
 }

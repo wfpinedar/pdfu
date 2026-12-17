@@ -1,15 +1,19 @@
 [package]
 name = "pdfu-syntax"
-description = "Capa sintáctica de PDF: cabecera, lexer, objetos, xref y filtros (Rust puro)."
+description = "Capa sintáctica de PDF: cabecera, lexer, objetos, xref, filtros y descifrado (Rust puro)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+aes.workspace = true
+md-5.workspace = true
 miniz_oxide.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+unicode-normalization.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true

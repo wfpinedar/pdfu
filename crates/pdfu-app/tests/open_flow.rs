@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use pdfu_app::{Action, AppState, DocumentState, Effect, load_document};
+use pdfu_app::{Action, AppState, DocumentState, Effect, Password, load_document};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -17,7 +17,7 @@ fn run(state: &mut AppState, action: Action) {
     while let Some(action) = next.take() {
         next = match state.update(action) {
             Effect::None => None,
-            Effect::LoadDocument(path) => Some(load_document(path)),
+            Effect::LoadDocument { path, password } => Some(load_document(path, password.as_ref())),
         };
     }
 }
@@ -61,4 +61,54 @@ fn opening_a_missing_file_ends_failed() {
             .status_line()
             .starts_with("No se pudo abrir missing.pdf: cannot read")
     );
+}
+
+#[test]
+fn encrypted_pdf_opens_after_asking_for_the_password() {
+    let mut state = AppState::default();
+
+    run(
+        &mut state,
+        Action::OpenRequested(fixture("encrypted-aes-256-password.pdf")),
+    );
+    assert!(matches!(
+        state.document(),
+        DocumentState::PasswordRequired {
+            attempted: false,
+            ..
+        }
+    ));
+
+    run(&mut state, Action::PasswordSubmitted(Password::new("mala")));
+    assert!(matches!(
+        state.document(),
+        DocumentState::PasswordRequired {
+            attempted: true,
+            ..
+        }
+    ));
+
+    run(
+        &mut state,
+        Action::PasswordSubmitted(Password::new("contraseña")),
+    );
+    assert!(matches!(state.document(), DocumentState::Loaded(_)));
+    assert!(
+        state.status_line().ends_with(" · cifrado AES-256"),
+        "{}",
+        state.status_line()
+    );
+}
+
+#[test]
+fn empty_password_documents_open_directly() {
+    let mut state = AppState::default();
+
+    run(
+        &mut state,
+        Action::OpenRequested(fixture("encrypted-rc4-40.pdf")),
+    );
+
+    assert!(matches!(state.document(), DocumentState::Loaded(_)));
+    assert!(state.status_line().ends_with(" · cifrado RC4 40-bit"));
 }

@@ -18,10 +18,14 @@
 //!
 //! - **Acotado:** la decodificación de streams tiene un límite de salida
 //!   ([`DecodeLimits`]) contra bombas de descompresión.
+//! - **Descifra** de forma transparente los archivos protegidos con
+//!   contraseña (Standard Security Handler: RC4, AES-128 y AES-256; ver
+//!   [`File::parse_with_password`] y [`File::encryption`]).
 //!
-//! Estado: hito M1 en curso: xref clásica y xref streams (también híbridos),
-//! object streams y filtros. Ver `ROADMAP.md`.
+//! Estado: xref clásica y xref streams (también híbridos), object streams,
+//! filtros, recuperación y descifrado. Ver `ROADMAP.md`.
 
+mod crypt;
 mod error;
 mod file;
 mod filter;
@@ -34,6 +38,7 @@ mod recovery;
 mod serialize;
 mod xref;
 
+pub use crypt::{Cipher, Encryption, EncryptionStatus, Permissions};
 pub use error::{SyntaxError, SyntaxErrorKind};
 pub use file::{File, Resolved};
 pub use filter::{

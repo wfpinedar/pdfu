@@ -8,8 +8,9 @@
 //! Los códecs de imagen (`DCTDecode`, `JPXDecode`, `JBIG2Decode`,
 //! `CCITTFaxDecode`) y el filtro `Crypt` no identidad no se decodifican aquí:
 //! la cadena se detiene en el primero y se devuelve en
-//! [`Decoded::remaining`] para quien sepa tratarlo (el renderizador o el
-//! descifrado, en hitos posteriores).
+//! [`Decoded::remaining`] para quien sepa tratarlo (el renderizador). El
+//! `Crypt` inicial de un stream cifrado lo aplica antes
+//! [`crate::File::decode_stream`].
 //!
 //! **Datos dañados.** Los PDFs reales traen streams truncados o con basura al
 //! final. Igual que los visores habituales, se conserva lo decodificado hasta
@@ -295,8 +296,17 @@ pub fn decode<'a>(
     steps: &[FilterStep],
     limits: DecodeLimits,
 ) -> Result<Decoded<'a>, FilterError> {
+    decode_cow(Cow::Borrowed(data), steps, limits)
+}
+
+/// Como [`decode`], con datos que pueden ser propios (p. ej. descifrados).
+pub(crate) fn decode_cow<'a>(
+    data: Cow<'a, [u8]>,
+    steps: &[FilterStep],
+    limits: DecodeLimits,
+) -> Result<Decoded<'a>, FilterError> {
     let limit = limits.max_output();
-    let mut current = Cow::Borrowed(data);
+    let mut current = data;
 
     for (index, step) in steps.iter().enumerate() {
         let params = step.params.as_ref();

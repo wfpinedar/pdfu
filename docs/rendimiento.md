@@ -93,8 +93,10 @@ Clasifica cada archivo:
 - **Fatal:** `File::parse` falla. Es lo que mide el criterio de salida de M1.
 - **Abierto**, con o sin objetos ilegibles; los errores se agrupan por clase,
   con un archivo de ejemplo por clase para depurar con `pdfu objects`.
-- **Cifrado:** su trailer tiene `/Encrypt`. Sus streams no se pueden decodificar
-  hasta M2, así que sus errores no se cuentan.
+- **Cifrado:** se abre con la contraseña vacía o con la publicada en las
+  pruebas de pdf.js (su `test_manifest.json`, que `fetch` también descarga, y
+  unas pocas de `api_spec.js` y de py-pdf, en el script). Si aun así no se
+  puede descifrar, sus errores no se cuentan.
 - **Pánico:** siempre es un bug, y hace fallar la ejecución.
 
 Y cada documento abierto: con páginas (indicando si el árbol se recuperó
@@ -145,6 +147,22 @@ nivel de documento:
 | · árbol recuperado buscando `/Type /Page` | 10 (7 cifrados, cuya raíz está en un object stream cifrado) |
 | Sin páginas | 5: 4 rotos o con todo en object streams Brotli, 1 cifrado |
 | Sin catálogo válido | 0 |
+
+### Resultados de M2, entrega 2
+
+Con el descifrado, los 27 cifrados del corpus (R2 ×1, R3 ×3, R4 ×10, R5 ×1 y
+R6 ×12) se leen salvo uno:
+
+| Cifrados | Archivos |
+|---|---|
+| Con contraseña de usuario vacía | 16 (2 solo cifran los adjuntos) |
+| Con la contraseña conocida | 10 (de usuario o de propietario; también SASLprep) |
+| Sin descifrar | 1: `PDFBOX-4352-0`, con el diccionario `/Encrypt` destruido por un fuzzer |
+
+Ahora sus errores cuentan como los de cualquier archivo: los únicos son los
+2 adjuntos cifrados con contraseña propia y 10 objetos vacíos
+(`1 0 obj endobj`) de `bug1782186`. A nivel de documento, 1165 con páginas
+(2309), 4 con el árbol recuperado (antes 10) y 4 sin páginas (antes 5).
 
 ## Fuzzing
 

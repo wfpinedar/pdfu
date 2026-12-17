@@ -2,11 +2,15 @@
 //! `pdfu-document`.
 //!
 //! ```sh
-//! cargo run --release -p pdfu-document --example corpus -- [--min-open-percent 99] DIR...
+//! cargo run --release -p pdfu-document --example corpus -- \
+//!     [--min-open-percent 99] [--passwords test_manifest.json] \
+//!     [--password ARCHIVO.pdf=CONTRASEÑA]... DIR...
 //! ```
 //!
 //! Por cada archivo: `File::parse`, todos los objetos de la xref y todos sus
-//! streams decodificados; después, el catálogo y el árbol de páginas. Un
+//! streams decodificados; después, el catálogo y el árbol de páginas. Los
+//! cifrados se abren con la contraseña vacía o, si se conoce, con la suya:
+//! las de `--passwords` (el `test_manifest.json` de pdf.js) y `--password`. Un
 //! archivo es **fatal** si `File::parse` falla (o si algo entra en pánico, lo
 //! que nunca debería pasar). Termina con error si el porcentaje de archivos
 //! abiertos queda por debajo del mínimo pedido. Normalmente se usa a través de
@@ -16,7 +20,7 @@
     reason = "herramienta de línea de comandos para desarrolladores"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
@@ -24,7 +28,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use pdfu_document::Document;
-use pdfu_syntax::{File, ObjectId, XrefEntry};
+use pdfu_syntax::{Encryption, EncryptionStatus, File, ObjectId, XrefEntry};
+
+/// Contraseñas por nombre de archivo.
+type Passwords = HashMap<String, String>;
 
 /// Resultado de un archivo.
 #[derive(Debug)]
@@ -32,7 +39,8 @@ enum Outcome {
     /// Se abrió. `errors` cuenta objetos o streams ilegibles por clase.
     Opened {
         recovered: bool,
-        encrypted: bool,
+        /// Cifrado, y si se usó una contraseña de `--passwords`.
+        encryption: Option<(Encryption, bool)>,
         objects: usize,
         errors: BTreeMap<String, usize>,
         /// Páginas y si salen de recuperar el árbol, o el error del
@@ -53,10 +61,17 @@ struct Report {
 }
 
 fn main() -> ExitCode {
-    let (min_percent, dirs) = match parse_args() {
+    let Args {
+        min_percent,
+        passwords,
+        dirs,
+    } = match parse_args() {
         Ok(args) => args,
         Err(message) => {
-            eprintln!("{message}\nuso: corpus [--min-open-percent N] DIR...");
+            eprintln!(
+                "{message}\nuso: corpus [--min-open-percent N] [--passwords MANIFEST] \
+                 [--password ARCHIVO=CONTRASEÑA]... DIR..."
+            );
             return ExitCode::from(2);
         }
     };
@@ -73,7 +88,7 @@ fn main() -> ExitCode {
 
     // Los pánicos se capturan y se informan; no hace falta verlos dos veces.
     std::panic::set_hook(Box::new(|_| {}));
-    let reports = check_all(&files);
+    let reports = check_all(&files, &passwords);
     let open_percent = summarize(&reports, &dirs);
 
     if open_percent + f64::EPSILON >= min_percent {
@@ -85,24 +100,64 @@ fn main() -> ExitCode {
     }
 }
 
-fn parse_args() -> Result<(f64, Vec<PathBuf>), String> {
-    let mut min_percent = 0.0;
-    let mut dirs = Vec::new();
+struct Args {
+    min_percent: f64,
+    passwords: Passwords,
+    dirs: Vec<PathBuf>,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut parsed = Args {
+        min_percent: 0.0,
+        passwords: Passwords::new(),
+        dirs: Vec::new(),
+    };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--min-open-percent" {
             let value = args.next().ok_or("falta el valor de --min-open-percent")?;
-            min_percent = value
+            parsed.min_percent = value
                 .parse()
                 .map_err(|_| format!("porcentaje inválido: {value}"))?;
+        } else if arg == "--passwords" {
+            let path = args.next().ok_or("falta el valor de --passwords")?;
+            parsed.passwords.extend(read_passwords(Path::new(&path))?);
+        } else if arg == "--password" {
+            let value = args.next().ok_or("falta el valor de --password")?;
+            let (file, password) = value
+                .split_once('=')
+                .ok_or_else(|| format!("se esperaba ARCHIVO=CONTRASEÑA: {value}"))?;
+            parsed
+                .passwords
+                .insert(file.to_owned(), password.to_owned());
         } else {
-            dirs.push(PathBuf::from(arg));
+            parsed.dirs.push(PathBuf::from(arg));
         }
     }
-    if dirs.is_empty() {
+    if parsed.dirs.is_empty() {
         return Err("indica al menos un directorio".into());
     }
-    Ok((min_percent, dirs))
+    Ok(parsed)
+}
+
+/// Contraseñas del manifiesto de pruebas de pdf.js: un array de objetos con
+/// `file` (`pdfs/x.pdf`) y, en los cifrados, `password`.
+fn read_passwords(path: &Path) -> Result<Passwords, String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let manifest: serde_json::Value =
+        serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    let entries = manifest
+        .as_array()
+        .ok_or_else(|| format!("{}: se esperaba un array", path.display()))?;
+    Ok(entries
+        .iter()
+        .filter_map(|entry| {
+            let file = Path::new(entry.get("file")?.as_str()?).file_name()?;
+            let password = entry.get("password")?.as_str()?;
+            Some((file.to_string_lossy().into_owned(), password.to_owned()))
+        })
+        .collect())
 }
 
 fn collect_pdfs(dir: &Path, files: &mut Vec<PathBuf>) {
@@ -126,7 +181,7 @@ fn collect_pdfs(dir: &Path, files: &mut Vec<PathBuf>) {
 }
 
 /// Procesa los archivos en paralelo, uno por hilo disponible.
-fn check_all(files: &[PathBuf]) -> Vec<Report> {
+fn check_all(files: &[PathBuf], passwords: &Passwords) -> Vec<Report> {
     let next = AtomicUsize::new(0);
     let reports = Mutex::new(Vec::with_capacity(files.len()));
     let threads = std::thread::available_parallelism().map_or(4, usize::from);
@@ -135,7 +190,10 @@ fn check_all(files: &[PathBuf]) -> Vec<Report> {
         for _ in 0..threads {
             scope.spawn(|| {
                 while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let report = check_file(path);
+                    let password = path
+                        .file_name()
+                        .and_then(|name| passwords.get(&*name.to_string_lossy()));
+                    let report = check_file(path, password.map(String::as_str));
                     reports
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -152,11 +210,11 @@ fn check_all(files: &[PathBuf]) -> Vec<Report> {
     reports
 }
 
-fn check_file(path: &Path) -> Report {
+fn check_file(path: &Path, password: Option<&str>) -> Report {
     let start = Instant::now();
     let outcome = match std::fs::read(path) {
         Err(error) => Outcome::Fatal(format!("cannot read: {error}")),
-        Ok(bytes) => std::panic::catch_unwind(|| read_everything(bytes))
+        Ok(bytes) => std::panic::catch_unwind(|| read_everything(bytes, password))
             .unwrap_or_else(|panic| Outcome::Panic(panic_message(&panic))),
     };
     Report {
@@ -166,8 +224,8 @@ fn check_file(path: &Path) -> Report {
     }
 }
 
-fn read_everything(bytes: Vec<u8>) -> Outcome {
-    let file = match File::parse(bytes) {
+fn read_everything(bytes: Vec<u8>, password: Option<&str>) -> Outcome {
+    let file = match File::parse_with_password(bytes, password.unwrap_or("")) {
         Ok(file) => file,
         Err(error) => return Outcome::Fatal(error.kind().to_string()),
     };
@@ -196,13 +254,15 @@ fn read_everything(bytes: Vec<u8>) -> Outcome {
     }
 
     let recovered = file.is_recovered();
-    let encrypted = file.trailer().contains_key(b"Encrypt");
+    let encryption = file
+        .encryption()
+        .map(|encryption| (encryption.clone(), password.is_some()));
     let pages = Document::from_file(file)
         .map(|document| (document.page_count(), document.pages_recovered()))
         .map_err(|error| error_chain(&error));
     Outcome::Opened {
         recovered,
-        encrypted,
+        encryption,
         objects: ids.len(),
         errors,
         pages,
@@ -261,8 +321,13 @@ struct Tally<'r> {
     clean: usize,
     recovered: usize,
     encrypted: usize,
+    /// Cifrados abiertos con la contraseña vacía y con una conocida.
+    decrypted: usize,
+    decrypted_with_password: usize,
+    /// Cifrados que no se pudieron descifrar, con su estado.
+    locked: Vec<(&'r Report, &'r EncryptionStatus)>,
     objects: usize,
-    /// Archivos sin cifrar con objetos ilegibles, y cuántos.
+    /// Archivos legibles con objetos ilegibles, y cuántos.
     with_errors: Vec<(&'r Report, usize)>,
     /// Clase de error -> (archivos, objetos, un archivo de ejemplo).
     error_kinds: BTreeMap<&'r str, (usize, usize, &'r Path)>,
@@ -271,8 +336,8 @@ struct Tally<'r> {
     pages: usize,
     tree_recovered: usize,
     without_catalog: Vec<(&'r Report, &'r str)>,
-    /// Documentos sin páginas, y si están cifrados.
-    without_pages: Vec<(&'r Report, bool)>,
+    /// Documentos sin páginas.
+    without_pages: Vec<&'r Report>,
 }
 
 impl<'r> Tally<'r> {
@@ -285,7 +350,7 @@ impl<'r> Tally<'r> {
             match &report.outcome {
                 Outcome::Opened {
                     recovered,
-                    encrypted,
+                    encryption,
                     objects,
                     errors,
                     pages,
@@ -293,10 +358,25 @@ impl<'r> Tally<'r> {
                     tally.opened += 1;
                     tally.objects += objects;
                     tally.recovered += usize::from(*recovered);
-                    tally.encrypted += usize::from(*encrypted);
-                    tally.add_errors(report, errors, *encrypted);
+                    let locked = match encryption {
+                        None => false,
+                        Some((encryption, with_password)) => {
+                            tally.encrypted += 1;
+                            let readable = encryption.is_document_readable();
+                            if !readable {
+                                tally.locked.push((report, encryption.status()));
+                            } else if *with_password {
+                                tally.decrypted_with_password += 1;
+                            } else {
+                                tally.decrypted += 1;
+                            }
+                            !readable
+                        }
+                    };
+                    tally.add_errors(report, errors, locked);
                     match pages {
-                        Ok((0, _)) => tally.without_pages.push((report, *encrypted)),
+                        _ if locked => {}
+                        Ok((0, _)) => tally.without_pages.push(report),
                         Ok((count, tree_recovered)) => {
                             tally.pages += count;
                             tally.tree_recovered += usize::from(*tree_recovered);
@@ -314,18 +394,18 @@ impl<'r> Tally<'r> {
         tally
     }
 
-    /// Los errores de los archivos cifrados no cuentan: sin descifrar, sus
-    /// streams no se pueden leer.
+    /// Los errores de los archivos cifrados que no se pudieron descifrar no
+    /// cuentan: sus streams no se pueden leer.
     fn add_errors(
         &mut self,
         report: &'r Report,
         errors: &'r BTreeMap<String, usize>,
-        encrypted: bool,
+        locked: bool,
     ) {
         let failed: usize = errors.values().sum();
         if failed == 0 {
             self.clean += 1;
-        } else if !encrypted {
+        } else if !locked {
             self.with_errors.push((report, failed));
             for (kind, count) in errors {
                 let entry = self.error_kinds.entry(kind).or_insert((0, 0, &report.path));
@@ -392,30 +472,29 @@ fn print_totals(t: &Tally<'_>) {
         t.percent(t.clean)
     );
     println!("  con la xref reconstruida:  {}", t.recovered);
-    println!("  cifrados (descifrado: M2): {}", t.encrypted);
+    println!("  cifrados:                  {}", t.encrypted);
+    println!("  · contraseña vacía:        {}", t.decrypted);
+    println!("  · contraseña conocida:     {}", t.decrypted_with_password);
+    println!("  · sin descifrar:           {}", t.locked.len());
     println!("  con objetos ilegibles:     {}", t.with_errors.len());
     println!("Fatales:                     {}", t.fatal.len());
     println!("Pánicos (bugs):              {}", t.panics.len());
     println!("Objetos leídos:              {}", t.objects);
 
-    let encrypted_without_pages = t.without_pages.iter().filter(|(_, e)| *e).count();
     println!("\nDocumentos (pdfu-document)");
     println!(
         "  con páginas:               {}",
-        t.opened - t.without_catalog.len() - t.without_pages.len()
+        t.opened - t.locked.len() - t.without_catalog.len() - t.without_pages.len()
     );
     println!("  · con el árbol recuperado: {}", t.tree_recovered);
-    println!(
-        "  sin páginas:               {} ({encrypted_without_pages} cifrados)",
-        t.without_pages.len()
-    );
+    println!("  sin páginas:               {}", t.without_pages.len());
     println!("  sin catálogo válido:       {}", t.without_catalog.len());
     println!("Páginas:                     {}", t.pages);
 }
 
 fn print_details(t: &Tally<'_>, name: &dyn Fn(&Path) -> String) {
     if !t.error_kinds.is_empty() {
-        println!("\nErrores en objetos de archivos sin cifrar (archivos, objetos):");
+        println!("\nErrores en objetos de archivos legibles (archivos, objetos):");
         for (kind, (files, count, example)) in &t.error_kinds {
             println!("  {files:>4} {count:>6}  {kind}");
             println!("              p. ej. {}", name(example));
@@ -438,10 +517,15 @@ fn print_details(t: &Tally<'_>, name: &dyn Fn(&Path) -> String) {
             }
         }
     }
-    let unencrypted: Vec<_> = t.without_pages.iter().filter(|(_, e)| !e).collect();
-    if !unencrypted.is_empty() {
-        println!("\nSin páginas (sin cifrar):");
-        for (report, _) in unencrypted {
+    if !t.locked.is_empty() {
+        println!("\nCifrados sin descifrar:");
+        for (report, status) in &t.locked {
+            println!("  {}: {status}", name(&report.path));
+        }
+    }
+    if !t.without_pages.is_empty() {
+        println!("\nSin páginas:");
+        for report in &t.without_pages {
             println!("  {}", name(&report.path));
         }
     }

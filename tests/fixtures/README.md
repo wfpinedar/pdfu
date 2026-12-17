@@ -32,7 +32,21 @@ válidos): los versionados en git son la referencia.
 | `page-tree.pdf` | Árbol de páginas en dos niveles (páginas 3, 6, 7 y 5) con herencia y sustitución de `MediaBox` (con un elemento indirecto), `CropBox`, `Rotate` (también `-90`) y `Resources`; `CropBox` mayor que el `MediaBox`, esquinas al revés y `/UserUnit 2` |
 | `broken-page-tree.pdf` | Árbol roto: hijo repetido, ciclo hacia la raíz, referencia a un objeto inexistente, página directa en `/Kids`, nodos sin `/Type`, `/Rotate 45`, `MediaBox` inválido o sin área y `/Count` incorrecto. Quedan 4 páginas |
 | `no-page-tree.pdf` | `/Pages` apunta a un objeto inexistente: las páginas se buscan por `/Type /Page` y heredan por `/Parent` (una es su propio padre) |
+| `encrypted-rc4-40.pdf` | Cifrado RC4 de 40 bits (V1, R2) con contraseña de usuario vacía y de propietario «propietario»; contenido (4) y `/Title` (6) cifrados |
+| `encrypted-rc4-128.pdf` | RC4 de 128 bits (V2, R3) con contraseña de usuario «usuario» y de propietario «propietario»; permite imprimir y copiar (`/P -3884`) |
+| `encrypted-aes-128.pdf` | AES-128 (V4, R4, `/AESV2`) con contraseña de usuario vacía, `/EncryptMetadata false` (metadatos 8 en claro) y un stream con `/Crypt` identidad (9); catálogo, páginas y fuente dentro de un object stream cifrado (6) y xref stream |
+| `encrypted-aes-256.pdf` | AES-256 (V5, R6) con contraseña de usuario vacía y de propietario «propietario» |
+| `encrypted-aes-256-password.pdf` | AES-256 (R6) con contraseña de usuario «contraseña» (no ASCII) y de propietario «propietario» |
+| `encrypted-attachment.pdf` | AES-256 (R6) solo para adjuntos (`/StmF` y `/StrF` identidad, `/EFF`, `/AuthEvent /EFOpen`): el documento se lee sin contraseña y el adjunto (7) necesita «adjunto» |
+| `encrypted-unsupported.pdf` | Manejador de seguridad `/Adobe.PubSec` (certificados), no soportado |
 | `lzw-libtiff.bin` | Datos LZW producidos por libtiff (no es un PDF). Lo genera [`lzw_libtiff.py`](lzw_libtiff.py), que necesita Pillow |
+
+Los cifrados los produce un cifrador independiente del descifrador de pdfu,
+dentro de `generate.py`: RC4 en Python, MD5 y SHA-2 de `hashlib` y AES del
+ejecutable `openssl` (que debe estar en el `PATH`). Todos menos
+`encrypted-attachment.pdf` se contrastaron con poppler (`pdfinfo` y
+`pdftotext` con `-upw`/`-opw`); poppler no aplica `/EFF`, así que ese se
+valida solo contra el cifrador.
 
 Para añadir un caso: amplía `generate.py`, regenera, documéntalo aquí y
 úsalo en una prueba. Para colecciones grandes de PDFs reales (pdf.js,

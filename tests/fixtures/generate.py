@@ -8,6 +8,9 @@ de la xref se calculan aquí, así que no hay que editar los PDF a mano.
 """
 
 import base64
+import hashlib
+import struct
+import subprocess
 import zlib
 from pathlib import Path
 
@@ -22,6 +25,7 @@ LONG_TEXT = b"".join(
 PNG_ROWS = [b"\x01\x00\x0f\x00", b"\x01\x01\x2c\x00", b"\x02\x00\x05\x01"]
 RUN_LENGTH_DATA = b"a" * 10 + b"bcdefg" + b"\x00" * 200
 FAKE_JPEG = b"\xff\xd8\xff\xd9"
+METADATA = b'<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"/><?xpacket end="r"?>'
 
 
 def runs_of(numbers):
@@ -59,8 +63,9 @@ class Writer:
         body = b"<< /Length " + length + extra + b" >>\nstream\n" + data + b"\nendstream"
         self.obj(number, body)
 
-    def objstm(self, number, objects, extra=b""):
-        """Object stream con `objects` (número -> cuerpo).
+    def objstm(self, number, objects, extra=b"", encryption=None):
+        """Object stream con `objects` (número -> cuerpo), cifrado con
+        `encryption` si se indica.
 
         Devuelve las entradas de tipo 2 (número -> (stream, índice)).
         """
@@ -72,7 +77,10 @@ class Writer:
         head = b" ".join(header) + b"\n"
         extra = b" /Type /ObjStm /N %d /First %d /Filter /FlateDecode" % (
             len(objects), len(head)) + extra
-        self.stream(number, zlib_compress(head + body), extra=extra)
+        data = zlib_compress(head + body)
+        if encryption is not None:
+            data = encryption.data(number, data)
+        self.stream(number, data, extra=extra)
         return compressed
 
     def xref(self, trailer, with_free_head=True, free=()):
@@ -213,6 +221,200 @@ def run_length_encode(data):
             out += bytes([0, data[i]])
         i += run
     return bytes(out + b"\x80")
+
+
+# --- Cifrado (Standard Security Handler, §7.6.4) ---
+#
+# Implementación de referencia independiente de la de pdfu-syntax: RC4 en
+# Python, MD5/SHA-2 de hashlib y AES de OpenSSL. Cifra, mientras que pdfu
+# descifra: si ambas siguen la norma, los fixtures se abren.
+
+PAD = bytes.fromhex(
+    "28BF4E5E4E758A4164004E56FFFA0108" "2E2E00B6D0683E802F0CA9FE6453697A")
+FILE_ID = hashlib.md5(b"pdfu fixtures").digest()
+
+
+def deterministic_bytes(label, n):
+    """Bytes «aleatorios» fijos (sales, IVs) para que la salida no cambie."""
+    return hashlib.sha256(label).digest()[:n]
+
+
+def rc4(key, data):
+    s = list(range(256))
+    j = 0
+    for i in range(256):
+        j = (j + s[i] + key[i % len(key)]) % 256
+        s[i], s[j] = s[j], s[i]
+    out, i, j = bytearray(), 0, 0
+    for byte in data:
+        i = (i + 1) % 256
+        j = (j + s[i]) % 256
+        s[i], s[j] = s[j], s[i]
+        out.append(byte ^ s[(s[i] + s[j]) % 256])
+    return bytes(out)
+
+
+def openssl_aes(mode, key, data, iv=None, pad=False):
+    """AES con OpenSSL (`mode`: cbc o ecb), cifrando."""
+    cipher = "-aes-%d-%s" % (len(key) * 8, mode)
+    command = ["openssl", "enc", cipher, "-K", key.hex()]
+    if iv is not None:
+        command += ["-iv", iv.hex()]
+    if not pad:
+        command.append("-nopad")
+    return subprocess.run(command, input=data, capture_output=True, check=True).stdout
+
+
+def padded(password):
+    return (password + PAD)[:32]
+
+
+def rc4_rounds(key, data, rounds):
+    """RC4 con la clave y, en cada ronda i, con la clave XOR i (algoritmos 3 y 5)."""
+    for i in rounds:
+        data = rc4(bytes(b ^ i for b in key), data)
+    return data
+
+
+class Encryption:
+    """Parámetros de cifrado de un fixture y cifrado de sus strings y streams.
+
+    `revision` 2 a 4 usan RC4 o AES-128 (`aes`); 5 y 6, AES-256. La
+    contraseña de usuario y la de propietario son bytes (UTF-8 en R5/R6).
+    """
+
+    def __init__(self, revision, user, owner, key_bits=128, aes=False,
+                 permissions=-3904, encrypt_metadata=True, label=b"",
+                 attachments_only=False):
+        self.revision, self.aes = revision, aes or revision >= 5
+        self.attachments_only = attachments_only
+        self.permissions, self.encrypt_metadata = permissions, encrypt_metadata
+        self.label = label
+        p = struct.pack("<i", permissions)
+        if revision >= 5:
+            self.key = deterministic_bytes(label + b"file key", 32)
+            self.u, self.ue = self.r6_entry(user, b"user", b"")
+            self.o, self.oe = self.r6_entry(owner, b"owner", self.u)
+            perms = p + b"\xff\xff\xff\xff" + (b"T" if encrypt_metadata else b"F") + b"adb"
+            self.perms = openssl_aes("ecb", self.key, perms + deterministic_bytes(label + b"perms", 4))
+            return
+
+        n = 5 if revision == 2 else key_bits // 8
+        # Algoritmo 3: O a partir de las dos contraseñas.
+        digest = hashlib.md5(padded(owner or user)).digest()
+        if revision >= 3:
+            for _ in range(50):
+                digest = hashlib.md5(digest).digest()
+        owner_key = digest[:n]
+        if revision == 2:
+            self.o = rc4(owner_key, padded(user))
+        else:
+            self.o = rc4_rounds(owner_key, padded(user), range(20))
+        # Algoritmo 2: clave del archivo.
+        data = padded(user) + self.o + p + FILE_ID
+        if revision >= 4 and not encrypt_metadata:
+            data += b"\xff\xff\xff\xff"
+        digest = hashlib.md5(data).digest()
+        if revision >= 3:
+            for _ in range(50):
+                digest = hashlib.md5(digest[:n]).digest()
+        self.key = digest[:n]
+        # Algoritmos 4 y 5: U.
+        if revision == 2:
+            self.u = rc4(self.key, PAD)
+        else:
+            check = rc4_rounds(self.key, hashlib.md5(PAD + FILE_ID).digest(), range(20))
+            self.u = check + deterministic_bytes(label + b"u padding", 16)
+
+    def hash(self, password, salt, udata):
+        """Hash de contraseñas: SHA-256 en R5 (obsoleto) y algoritmo 2.B en R6."""
+        if self.revision == 5:
+            return hashlib.sha256(password + salt + udata).digest()
+        return r6_hash(password, salt, udata)
+
+    def r6_entry(self, password, who, udata):
+        """Algoritmos 8 y 9: U y UE (u O y OE) para `password`."""
+        validation = deterministic_bytes(self.label + who + b" validation salt", 8)
+        key_salt = deterministic_bytes(self.label + who + b" key salt", 8)
+        entry = self.hash(password, validation, udata) + validation + key_salt
+        wrapped = openssl_aes("cbc", self.hash(password, key_salt, udata), self.key, iv=bytes(16))
+        return entry, wrapped
+
+    def dictionary(self):
+        """Diccionario /Encrypt (sin << >>)."""
+        p = b"/P %d" % self.permissions
+        o_u = b"/O <%s> /U <%s>" % (self.o.hex().encode(), self.u.hex().encode())
+        metadata = b"" if self.encrypt_metadata else b" /EncryptMetadata false"
+        if self.revision >= 5:
+            if self.attachments_only:
+                filters = b"/AuthEvent /EFOpen /CFM /AESV3", b"/StmF /Identity /StrF /Identity /EFF /StdCF"
+            else:
+                filters = b"/AuthEvent /DocOpen /CFM /AESV3", b"/StmF /StdCF /StrF /StdCF"
+            return (b"/Filter /Standard /V 5 /R %d /Length 256 %s %s /OE <%s> /UE <%s> /Perms <%s> "
+                    b"/CF << /StdCF << %s /Length 32 >> >> %s%s" % (
+                        self.revision, o_u, p, self.oe.hex().encode(), self.ue.hex().encode(),
+                        self.perms.hex().encode(), filters[0], filters[1], metadata))
+        if self.revision == 4:
+            method = b"/AESV2" if self.aes else b"/V2"
+            return (b"/Filter /Standard /V 4 /R 4 /Length 128 %s %s "
+                    b"/CF << /StdCF << /CFM %s /AuthEvent /DocOpen /Length 16 >> >> "
+                    b"/StmF /StdCF /StrF /StdCF%s" % (o_u, p, method, metadata))
+        version = 1 if self.revision == 2 else 2
+        return b"/Filter /Standard /V %d /R %d /Length %d %s %s" % (
+            version, self.revision, len(self.key) * 8, o_u, p)
+
+    def object_key(self, number, generation=0):
+        """Algoritmo 1: clave de un objeto (la del archivo en AES-256)."""
+        if self.revision >= 5:
+            return self.key
+        data = self.key + number.to_bytes(4, "little")[:3] + generation.to_bytes(2, "little")
+        if self.aes:
+            data += b"sAlT"
+        return hashlib.md5(data).digest()[: min(len(self.key) + 5, 16)]
+
+    def data(self, number, plain):
+        """Cifra datos del objeto `number`: RC4, o AES-CBC con IV delante y
+        relleno PKCS#7."""
+        key = self.object_key(number)
+        if not self.aes:
+            return rc4(key, plain)
+        iv = deterministic_bytes(self.label + b"iv %d " % number + plain, 16)
+        return iv + openssl_aes("cbc", key, plain, iv=iv, pad=True)
+
+    def string(self, number, plain):
+        """String cifrado del objeto `number`, en hexadecimal."""
+        return b"<" + self.data(number, plain).hex().encode() + b">"
+
+
+def r6_hash(password, salt, udata):
+    """Algoritmo 2.B (hash de contraseñas de R6)."""
+    k = hashlib.sha256(password + salt + udata).digest()
+    i = 0
+    while True:
+        k1 = (password + k + udata) * 64
+        e = openssl_aes("cbc", k[:16], k1, iv=k[16:32])
+        k = [hashlib.sha256, hashlib.sha384, hashlib.sha512][sum(e[:16]) % 3](e).digest()
+        i += 1
+        if i >= 64 and e[-1] <= i - 32:
+            return k[:32]
+
+
+def encrypted_one_page(enc, version=b"1.7"):
+    """Una página con contenido cifrado y /Info con un string cifrado."""
+    w = Writer(version=version)
+    w.obj(1, b"<< /Type /Catalog /Pages 2 0 R >>")
+    w.obj(2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+    w.obj(3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+             b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>")
+    w.stream(4, enc.data(4, CONTENT))
+    w.obj(5, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    w.obj(6, b"<< /Title " + enc.string(6, b"Secreto") + b" >>")
+    w.obj(7, b"<< " + enc.dictionary() + b" >>")
+    return w
+
+
+def file_id():
+    return b"/ID [<%s> <%s>]" % (FILE_ID.hex().encode(), FILE_ID.hex().encode())
 
 
 def one_page(writer, content_length=None, length_object=False):
@@ -484,6 +686,81 @@ def main():
     w.obj(5, b"<< /Type /Page /Parent 5 0 R >>")
     w.xref(b"/Size 6 /Root 1 0 R")
     w.save("no-page-tree.pdf")
+
+    # --- Cifrado (M2; ver README.md) ---
+
+    # RC4 de 40 bits (R2) con contraseña de usuario vacía.
+    enc = Encryption(2, b"", b"propietario", label=b"rc4-40")
+    w = encrypted_one_page(enc, version=b"1.3")
+    w.xref(b"/Size 8 /Root 1 0 R /Info 6 0 R /Encrypt 7 0 R " + file_id())
+    w.save("encrypted-rc4-40.pdf")
+
+    # RC4 de 128 bits (R3) con contraseñas de usuario y de propietario;
+    # permite imprimir (bit 3) y copiar (bit 5).
+    enc = Encryption(3, b"usuario", b"propietario", permissions=-3884, label=b"rc4-128")
+    w = encrypted_one_page(enc, version=b"1.4")
+    w.xref(b"/Size 8 /Root 1 0 R /Info 6 0 R /Encrypt 7 0 R " + file_id())
+    w.save("encrypted-rc4-128.pdf")
+
+    # AES-128 (R4) con filtros de cifrado, metadatos sin cifrar y el
+    # catálogo dentro de un object stream cifrado. El stream 9 lleva el filtro
+    # /Crypt identidad: sus datos van en claro.
+    enc = Encryption(4, b"", b"propietario", aes=True, encrypt_metadata=False, label=b"aes-128")
+    w = Writer(version=b"1.6")
+    w.stream(4, enc.data(4, CONTENT))
+    w.stream(8, METADATA, extra=b" /Type /Metadata /Subtype /XML")
+    w.stream(9, b"en claro", extra=b" /Filter [/Crypt] /DecodeParms [<< /Name /Identity >>]")
+    w.obj(10, b"<< " + enc.dictionary() + b" >>")
+    w.obj(11, b"<< /Title " + enc.string(11, b"Secreto") + b" >>")
+    compressed = w.objstm(6, {
+        1: b"<< /Type /Catalog /Pages 2 0 R /Metadata 8 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+           b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        # Los strings de un object stream no se cifran por separado.
+        7: b"<< /Subject (Dentro del object stream) >>",
+    }, encryption=enc)
+    w.xref_stream(12, b"/Size 13 /Root 1 0 R /Info 11 0 R /Encrypt 10 0 R " + file_id(),
+                  compressed)
+    w.save("encrypted-aes-128.pdf")
+
+    # AES-256 (R6) con contraseña de usuario vacía.
+    enc = Encryption(6, b"", b"propietario", label=b"aes-256")
+    w = encrypted_one_page(enc, version=b"2.0")
+    w.xref(b"/Size 8 /Root 1 0 R /Info 6 0 R /Encrypt 7 0 R " + file_id())
+    w.save("encrypted-aes-256.pdf")
+
+    # AES-256 (R6) con contraseña de usuario no ASCII.
+    enc = Encryption(6, "contraseña".encode(), b"propietario", label=b"aes-256-password")
+    w = encrypted_one_page(enc, version=b"2.0")
+    w.xref(b"/Size 8 /Root 1 0 R /Info 6 0 R /Encrypt 7 0 R " + file_id())
+    w.save("encrypted-aes-256-password.pdf")
+
+    # AES-256 (R6) solo para los archivos adjuntos (/EFF, /AuthEvent
+    # /EFOpen): el documento se lee sin contraseña; el adjunto (7) necesita
+    # «adjunto».
+    enc = Encryption(6, b"adjunto", b"propietario", label=b"attachment", attachments_only=True)
+    w = Writer(version=b"2.0")
+    w.obj(1, b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names "
+             b"[(nota.txt) 6 0 R] >> >> >>")
+    w.obj(2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+    w.obj(3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+             b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>")
+    w.stream(4, CONTENT)
+    w.obj(5, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    w.obj(6, b"<< /Type /Filespec /F (nota.txt) /UF (nota.txt) /EF << /F 7 0 R >> >>")
+    w.stream(7, enc.data(7, b"Adjunto secreto"), extra=b" /Type /EmbeddedFile")
+    w.obj(8, b"<< " + enc.dictionary() + b" >>")
+    w.xref(b"/Size 9 /Root 1 0 R /Encrypt 8 0 R " + file_id())
+    w.save("encrypted-attachment.pdf")
+
+    # Manejador de seguridad que pdfu no soporta (certificados).
+    w = Writer()
+    one_page(w)
+    w.obj(6, b"<< /Filter /Adobe.PubSec /SubFilter /adbe.pkcs7.s5 /V 4 /R 4 >>")
+    w.xref(b"/Size 7 /Root 1 0 R /Encrypt 6 0 R " + file_id())
+    w.save("encrypted-unsupported.pdf")
 
 
 if __name__ == "__main__":

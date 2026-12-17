@@ -10,10 +10,17 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn pdfu(args: &[&std::ffi::OsStr]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_pdfu"))
-        .args(args)
-        .output()
-        .expect("the pdfu binary should run")
+    pdfu_with_env(args, None)
+}
+
+/// `pdfu` con `PDFU_PASSWORD` (sin heredarla del entorno de las pruebas).
+fn pdfu_with_env(args: &[&std::ffi::OsStr], password: Option<&str>) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_pdfu"));
+    command.args(args).env_remove("PDFU_PASSWORD");
+    if let Some(password) = password {
+        command.env("PDFU_PASSWORD", password);
+    }
+    command.output().expect("the pdfu binary should run")
 }
 
 #[test]
@@ -247,4 +254,115 @@ fn objects_notes_rebuilt_cross_reference_tables() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     // Objeto 4 de la actualización incremental (38 bytes), no el original.
     assert!(stdout.contains("stream[38 bytes]"), "stdout: {stdout}");
+}
+
+#[test]
+fn info_describes_encryption_and_permissions() {
+    let path = fixture("encrypted-rc4-128.pdf");
+    let output = pdfu(&[
+        "info".as_ref(),
+        "--password".as_ref(),
+        "usuario".as_ref(),
+        path.as_os_str(),
+    ]);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout
+            .ends_with("encrypted: yes (RC4 128-bit, R3; user password)\nallowed:   print, copy\n"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
+fn password_can_come_from_the_environment() {
+    let path = fixture("encrypted-aes-256-password.pdf");
+    let output = pdfu_with_env(&["info".as_ref(), path.as_os_str()], Some("propietario"));
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains("encrypted: yes (AES-256, R6; owner password)\nallowed:   all"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
+fn encrypted_documents_ask_for_the_password() {
+    let path = fixture("encrypted-aes-256-password.pdf");
+
+    let output = pdfu(&["pages".as_ref(), path.as_os_str()]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("needs a password (use --password)"),
+        "stderr: {stderr}"
+    );
+
+    let output = pdfu(&[
+        "pages".as_ref(),
+        path.as_os_str(),
+        "--password".as_ref(),
+        "otra".as_ref(),
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("incorrect password"), "stderr: {stderr}");
+
+    let output = pdfu(&[
+        "info".as_ref(),
+        fixture("encrypted-unsupported.pdf").as_os_str(),
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("unsupported encryption: security handler /Adobe.PubSec"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn locked_files_can_still_be_inspected() {
+    let path = fixture("encrypted-rc4-128.pdf");
+
+    let output = pdfu(&[
+        "objects".as_ref(),
+        path.as_os_str(),
+        "-n".as_ref(),
+        "1".as_ref(),
+    ]);
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("note: encrypted file (password required)"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("/Type /Catalog")
+    );
+
+    let output = pdfu(&["stream".as_ref(), path.as_os_str(), "4".as_ref()]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("encrypted stream cannot be decrypted"),
+        "stderr: {stderr}"
+    );
+
+    let output = pdfu(&[
+        "stream".as_ref(),
+        path.as_os_str(),
+        "4".as_ref(),
+        "--password".as_ref(),
+        "propietario".as_ref(),
+    ]);
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"BT /F1 24 Tf 72 720 Td (Hola, pdfu) Tj ET");
 }

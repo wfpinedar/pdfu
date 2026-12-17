@@ -95,6 +95,11 @@ impl PdfString {
     pub fn is_hex(&self) -> bool {
         self.hex
     }
+
+    /// Bytes, para descifrarlos en el sitio.
+    pub(crate) fn bytes_mut(&mut self) -> &mut Vec<u8> {
+        &mut self.bytes
+    }
 }
 
 impl fmt::Debug for PdfString {
@@ -154,6 +159,11 @@ impl Dictionary {
     pub fn iter(&self) -> impl Iterator<Item = (&Name, &Object)> {
         self.entries.iter().map(|(name, value)| (name, value))
     }
+
+    /// Valores, modificables, en orden de inserción.
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut Object> {
+        self.entries.iter_mut().map(|(_, value)| value)
+    }
 }
 
 impl FromIterator<(Name, Object)> for Dictionary {
@@ -182,11 +192,27 @@ pub struct Stream {
     /// Diccionario del stream (`/Length`, `/Filter`…).
     pub dict: Dictionary,
     data: Range<usize>,
+    /// Objeto indirecto que lo contiene: hace falta para descifrarlo.
+    owner: Option<ObjectId>,
 }
 
 impl Stream {
     pub(crate) fn new(dict: Dictionary, data: Range<usize>) -> Self {
-        Self { dict, data }
+        Self {
+            dict,
+            data,
+            owner: None,
+        }
+    }
+
+    /// Identificador del objeto indirecto que contiene el stream, si se leyó
+    /// de un [`crate::File`].
+    pub fn object_id(&self) -> Option<ObjectId> {
+        self.owner
+    }
+
+    pub(crate) fn set_object_id(&mut self, id: ObjectId) {
+        self.owner = Some(id);
     }
 
     /// Rango de los datos codificados dentro del archivo.

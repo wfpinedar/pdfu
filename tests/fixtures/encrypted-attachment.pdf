@@ -1,0 +1,48 @@
+%PDF-2.0
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(nota.txt) 6 0 R] >> >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>
+endobj
+4 0 obj
+<< /Length 41 >>
+stream
+BT /F1 24 Tf 72 720 Td (Hola, pdfu) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+6 0 obj
+<< /Type /Filespec /F (nota.txt) /UF (nota.txt) /EF << /F 7 0 R >> >>
+endobj
+7 0 obj
+<< /Length 32 /Type /EmbeddedFile >>
+stream
+2‚Ω»†VH™ñ_LU÷hﬁ”“ËùÍ≤B]íw"OM%
+endstream
+endobj
+8 0 obj
+<< /Filter /Standard /V 5 /R 6 /Length 256 /O <86fa6eecae1c52af36f9a3f5d34e92aed7823081bb77d5d88fb5392ac6e5dee2b0b947e4b20868f5fcc41157ce32e6ff> /U <be5cf561ccdfdd8e4c691bec3c62f9fe6b19f487a0ff74acee7e23139c55f70feeb1f6565ab96072bb5e5d6492024094> /P -3904 /OE <e3c710acd0da40fc350a27e814865e105c51dbf08bc12ccfa54452b8a37c1873> /UE <0ccd3c87b99ebae262b54af549c6bbcf80e8f7f706a28a2154bed65862aef2cb> /Perms <35c1f517b8d7b0e5acd903f85faa3547> /CF << /StdCF << /AuthEvent /EFOpen /CFM /AESV3 /Length 32 >> >> /StmF /Identity /StrF /Identity /EFF /StdCF >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000124 00000 n 
+0000000181 00000 n 
+0000000307 00000 n 
+0000000398 00000 n 
+0000000468 00000 n 
+0000000553 00000 n 
+0000000655 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R /Encrypt 8 0 R /ID [<2d6fb3231d25eda9d885638257828542> <2d6fb3231d25eda9d885638257828542>] >>
+startxref
+1222
+%%EOF

@@ -38,6 +38,16 @@ el proyecto sigue [SemVer](https://semver.org/lang/es/).
 - `pdfu pages <archivo>`; `pdfu info` muestra páginas, tamaño de la primera y si está cifrado. La GUI muestra el número de páginas.
 - Benchmark `open-document` (1000 y 10 000 páginas) y fuzz target `open_document`. El recorrido del corpus pasa a `pdfu-document` y cuenta también catálogos y páginas.
 - Fixtures `page-tree.pdf`, `broken-page-tree.pdf`, `no-page-tree.pdf` y `bad-root-entry.pdf`.
+- M2 (entrega 2): descifrado de solo lectura (Standard Security Handler, R2 a R6): RC4, AES-128 y AES-256, filtros de cifrado con nombre, `/EncryptMetadata` y adjuntos cifrados aparte (`/EFF`). Ver ADR 0007.
+- `File::parse_with_password`, `File::encryption` (estado, algoritmo, revisión y permisos) y `Stream::object_id`; error `SyntaxErrorKind::EncryptedData` para los streams que no se pueden descifrar.
+- `Document::open_with_password`, `Document::from_bytes_with_password` y `Document::encryption`; errores `DocumentError::PasswordRequired` y `DocumentError::UnsupportedEncryption`.
+- `pdfu --password` (también `PDFU_PASSWORD`); `pdfu info` muestra el algoritmo, la contraseña usada y los permisos. La GUI pide la contraseña de los documentos cifrados.
+- El recorrido del corpus usa las contraseñas publicadas por pdf.js (`--passwords`, `--password`) y cuenta los cifrados por estado.
+- Fixtures `encrypted-rc4-40.pdf`, `encrypted-rc4-128.pdf`, `encrypted-aes-128.pdf`, `encrypted-aes-256.pdf`, `encrypted-aes-256-password.pdf`, `encrypted-attachment.pdf` y `encrypted-unsupported.pdf`.
+
+### Cambiado
+- `Effect::LoadDocument` de `pdfu-app` lleva la contraseña: `{ path, password }`; `load_document` la recibe.
+- `Document::is_encrypted` usa el estado de cifrado de `File`.
 
 ### Cambiado
 - `Document::from_bytes` analiza el archivo completo (xref, catálogo y páginas), no solo la cabecera.

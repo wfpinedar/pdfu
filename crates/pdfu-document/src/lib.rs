@@ -15,8 +15,12 @@
 //! # }
 //! ```
 //!
-//! Estado: hito M2. Catálogo y árbol de páginas con herencia de atributos;
-//! metadatos, marcadores y descifrado llegan en las siguientes entregas.
+//! Los documentos cifrados se descifran de forma transparente: con la
+//! contraseña de usuario vacía, la habitual, o con la que se indique
+//! ([`Document::open_with_password`]).
+//!
+//! Estado: hito M2. Catálogo y árbol de páginas con herencia de atributos y
+//! descifrado; metadatos y marcadores llegan en las siguientes entregas.
 
 mod geometry;
 mod page;
@@ -26,10 +30,11 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use pdfu_syntax::{Dictionary, File, SyntaxError, Version};
+use pdfu_syntax::{Dictionary, EncryptionStatus, File, SyntaxError, Version};
 
 pub use geometry::{Rect, Rotation};
 pub use page::Page;
+pub use pdfu_syntax::{Cipher, Encryption, Permissions};
 
 /// Documento PDF abierto y en memoria.
 ///
@@ -44,14 +49,32 @@ pub struct Document {
 }
 
 impl Document {
-    /// Analiza un documento a partir de sus bytes.
+    /// Analiza un documento a partir de sus bytes. Si está cifrado, prueba
+    /// la contraseña de usuario vacía.
     ///
     /// # Errors
     ///
-    /// [`DocumentError::Syntax`] si los bytes no son un PDF legible y
-    /// [`DocumentError::InvalidCatalog`] si no tiene catálogo.
+    /// [`DocumentError::Syntax`] si los bytes no son un PDF legible,
+    /// [`DocumentError::InvalidCatalog`] si no tiene catálogo y
+    /// [`DocumentError::PasswordRequired`] o
+    /// [`DocumentError::UnsupportedEncryption`] si está cifrado y no se puede
+    /// descifrar.
     pub fn from_bytes(data: impl Into<Arc<[u8]>>) -> Result<Self, DocumentError> {
         Self::from_file(File::parse(data)?)
+    }
+
+    /// Como [`Document::from_bytes`], con `password` como contraseña de
+    /// usuario o de propietario.
+    ///
+    /// # Errors
+    ///
+    /// Los de [`Document::from_bytes`]; una contraseña incorrecta da
+    /// [`DocumentError::PasswordRequired`].
+    pub fn from_bytes_with_password(
+        data: impl Into<Arc<[u8]>>,
+        password: &str,
+    ) -> Result<Self, DocumentError> {
+        Self::from_file(File::parse_with_password(data, password)?)
     }
 
     /// Lee y analiza un archivo del disco.
@@ -61,12 +84,33 @@ impl Document {
     /// [`DocumentError::Io`] si no se puede leer el archivo; si no, los de
     /// [`Document::from_bytes`].
     pub fn open(path: impl AsRef<Path>) -> Result<Self, DocumentError> {
-        let path = path.as_ref();
-        let data = std::fs::read(path).map_err(|source| DocumentError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        Self::from_bytes(data)
+        Self::from_bytes(read(path.as_ref())?)
+    }
+
+    /// Como [`Document::open`], con `password` como contraseña de usuario o
+    /// de propietario.
+    ///
+    /// # Errors
+    ///
+    /// Los de [`Document::open`]; una contraseña incorrecta da
+    /// [`DocumentError::PasswordRequired`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pdfu_document::{Document, DocumentError};
+    ///
+    /// # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/encrypted-aes-256-password.pdf");
+    /// assert!(matches!(Document::open(path), Err(DocumentError::PasswordRequired)));
+    /// let document = Document::open_with_password(path, "contraseña")?;
+    /// assert_eq!(document.page_count(), 1);
+    /// # Ok::<(), DocumentError>(())
+    /// ```
+    pub fn open_with_password(
+        path: impl AsRef<Path>,
+        password: &str,
+    ) -> Result<Self, DocumentError> {
+        Self::from_bytes_with_password(read(path.as_ref())?, password)
     }
 
     /// Documento sobre un archivo ya analizado. Lee el catálogo y el árbol de
@@ -75,10 +119,22 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// [`DocumentError::InvalidCatalog`] si el trailer no lleva a un
-    /// diccionario de catálogo, y [`DocumentError::Syntax`] si el catálogo no
-    /// se puede leer.
+    /// [`DocumentError::PasswordRequired`] o
+    /// [`DocumentError::UnsupportedEncryption`] si el archivo está cifrado y
+    /// no se puede descifrar, [`DocumentError::InvalidCatalog`] si el trailer
+    /// no lleva a un diccionario de catálogo, y [`DocumentError::Syntax`] si
+    /// el catálogo no se puede leer.
     pub fn from_file(file: File) -> Result<Self, DocumentError> {
+        if let Some(encryption) = file.encryption()
+            && !encryption.is_document_readable()
+        {
+            return Err(match encryption.status() {
+                EncryptionStatus::Unsupported(reason) => {
+                    DocumentError::UnsupportedEncryption(reason.clone())
+                }
+                _ => DocumentError::PasswordRequired,
+            });
+        }
         let root = file
             .trailer()
             .get(b"Root")
@@ -144,11 +200,23 @@ impl Document {
         self.pages_recovered
     }
 
-    /// El archivo está cifrado (`/Encrypt` en el trailer). Hasta que llegue el
-    /// descifrado, sus strings y streams no se pueden leer.
+    /// El archivo está cifrado. Un documento abierto siempre se puede leer:
+    /// ver [`Document::encryption`].
     pub fn is_encrypted(&self) -> bool {
-        self.file.trailer().contains_key(b"Encrypt")
+        self.file.encryption().is_some()
     }
+
+    /// Cifrado del archivo: algoritmo, permisos y contraseña con que se abrió.
+    pub fn encryption(&self) -> Option<&Encryption> {
+        self.file.encryption()
+    }
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, DocumentError> {
+    std::fs::read(path).map_err(|source| DocumentError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 // Manual para no volcar los bytes del archivo en los logs.
@@ -181,6 +249,12 @@ pub enum DocumentError {
     /// El trailer no tiene `/Root` o no apunta a un diccionario.
     #[error("missing or invalid document catalog (/Root)")]
     InvalidCatalog,
+    /// El documento está cifrado y la contraseña falta o es incorrecta.
+    #[error("the document is encrypted and needs a password")]
+    PasswordRequired,
+    /// El documento está cifrado de una forma que pdfu no sabe descifrar.
+    #[error("unsupported encryption: {0}")]
+    UnsupportedEncryption(String),
 }
 
 #[cfg(test)]

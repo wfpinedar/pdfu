@@ -15,10 +15,11 @@
 //! Así la lógica se prueba sin ventanas, sin disco y sin hilos, y la GUI queda
 //! reducida a dibujar el estado y traducir eventos. Ver `docs/architecture.md`.
 
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use pdfu_document::{Document, DocumentError};
+use pdfu_document::{Document, DocumentError, Encryption};
 
 /// Estado completo de la aplicación.
 #[derive(Debug, Default)]
@@ -36,6 +37,15 @@ pub enum DocumentState {
     Loading {
         /// Archivo en lectura.
         path: PathBuf,
+        /// Se intenta con una contraseña dada por el usuario.
+        with_password: bool,
+    },
+    /// El documento está cifrado: hay que pedir la contraseña.
+    PasswordRequired {
+        /// Archivo cifrado.
+        path: PathBuf,
+        /// Ya se probó una contraseña y era incorrecta.
+        attempted: bool,
     },
     /// Documento listo.
     Loaded(LoadedDocument),
@@ -60,11 +70,38 @@ pub struct LoadedDocument {
 /// Resultado de ejecutar [`Effect::LoadDocument`].
 pub type LoadResult = Result<LoadedDocument, Arc<DocumentError>>;
 
+/// Contraseña de un documento. Su `Debug` no la muestra, para que no acabe
+/// en los logs.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Password(String);
+
+impl Password {
+    /// Envuelve una contraseña.
+    pub fn new(password: impl Into<String>) -> Self {
+        Self(password.into())
+    }
+
+    /// Texto de la contraseña.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Password {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Password(***)")
+    }
+}
+
 /// Eventos que modifican el estado.
 #[derive(Debug, Clone)]
 pub enum Action {
     /// El usuario eligió un archivo para abrir.
     OpenRequested(PathBuf),
+    /// El usuario escribió la contraseña del documento cifrado.
+    PasswordSubmitted(Password),
+    /// El usuario renunció a abrir el documento cifrado.
+    PasswordCancelled,
     /// Terminó la carga pedida con [`Effect::LoadDocument`].
     DocumentLoaded {
         /// Archivo que se cargó (para descartar resultados obsoletos).
@@ -80,31 +117,66 @@ pub enum Action {
 pub enum Effect {
     /// Nada que hacer.
     None,
-    /// Leer y analizar este archivo; responder con [`Action::DocumentLoaded`].
-    LoadDocument(PathBuf),
+    /// Leer y analizar este archivo, con la contraseña si la hay; responder
+    /// con [`Action::DocumentLoaded`].
+    LoadDocument {
+        /// Archivo que hay que abrir.
+        path: PathBuf,
+        /// Contraseña dada por el usuario (sin ella se prueba la vacía).
+        password: Option<Password>,
+    },
 }
 
 impl AppState {
     /// Aplica una acción y devuelve el efecto que hay que ejecutar.
     pub fn update(&mut self, action: Action) -> Effect {
         match action {
-            Action::OpenRequested(path) => {
-                self.document = DocumentState::Loading { path: path.clone() };
-                Effect::LoadDocument(path)
-            }
-            Action::DocumentLoaded { path, result } => {
-                // Si mientras tanto se pidió otro archivo, este resultado ya no importa.
-                let is_current =
-                    matches!(&self.document, DocumentState::Loading { path: p } if *p == path);
-                if is_current {
-                    self.document = match result {
-                        Ok(loaded) => DocumentState::Loaded(loaded),
-                        Err(error) => DocumentState::Failed { path, error },
-                    };
+            Action::OpenRequested(path) => self.load(path, None),
+            Action::PasswordSubmitted(password) => match &self.document {
+                DocumentState::PasswordRequired { path, .. } => {
+                    self.load(path.clone(), Some(password))
+                }
+                _ => Effect::None,
+            },
+            Action::PasswordCancelled => {
+                if matches!(self.document, DocumentState::PasswordRequired { .. }) {
+                    self.document = DocumentState::Empty;
                 }
                 Effect::None
             }
+            Action::DocumentLoaded { path, result } => {
+                // Si mientras tanto se pidió otro archivo, este resultado ya no importa.
+                let DocumentState::Loading {
+                    path: current,
+                    with_password,
+                } = &self.document
+                else {
+                    return Effect::None;
+                };
+                if *current != path {
+                    return Effect::None;
+                }
+                self.document = match result {
+                    Ok(loaded) => DocumentState::Loaded(loaded),
+                    Err(error) if matches!(*error, DocumentError::PasswordRequired) => {
+                        DocumentState::PasswordRequired {
+                            path,
+                            attempted: *with_password,
+                        }
+                    }
+                    Err(error) => DocumentState::Failed { path, error },
+                };
+                Effect::None
+            }
         }
+    }
+
+    fn load(&mut self, path: PathBuf, password: Option<Password>) -> Effect {
+        self.document = DocumentState::Loading {
+            path: path.clone(),
+            with_password: password.is_some(),
+        };
+        Effect::LoadDocument { path, password }
     }
 
     /// Situación del documento activo.
@@ -124,11 +196,24 @@ impl AppState {
     pub fn status_line(&self) -> String {
         match &self.document {
             DocumentState::Empty => "Abre un PDF para empezar.".to_owned(),
-            DocumentState::Loading { path } => format!("Abriendo {}…", file_name(path)),
+            DocumentState::Loading { path, .. } => format!("Abriendo {}…", file_name(path)),
+            DocumentState::PasswordRequired {
+                path,
+                attempted: false,
+            } => format!("{} está protegido con contraseña.", file_name(path)),
+            DocumentState::PasswordRequired {
+                path,
+                attempted: true,
+            } => format!("Contraseña incorrecta para {}.", file_name(path)),
             DocumentState::Loaded(loaded) => {
                 let pages = loaded.document.page_count();
+                let encryption = loaded
+                    .document
+                    .encryption()
+                    .and_then(Encryption::cipher)
+                    .map_or_else(String::new, |cipher| format!(" · cifrado {cipher}"));
                 format!(
-                    "{} · PDF {} · {pages} {} · {} bytes",
+                    "{} · PDF {} · {pages} {} · {} bytes{encryption}",
                     file_name(&loaded.path),
                     loaded.document.version(),
                     if pages == 1 { "página" } else { "páginas" },
@@ -148,8 +233,9 @@ impl AppState {
 
 /// Ejecuta [`Effect::LoadDocument`]. Hace E/S bloqueante: el shell debe
 /// llamarla fuera del hilo de la interfaz.
-pub fn load_document(path: PathBuf) -> Action {
-    let result = Document::open(&path)
+pub fn load_document(path: PathBuf, password: Option<&Password>) -> Action {
+    let password = password.map_or("", Password::as_str);
+    let result = Document::open_with_password(&path, password)
         .map(|document| LoadedDocument {
             path: path.clone(),
             document,
@@ -208,7 +294,13 @@ mod tests {
 
         let effect = state.update(Action::OpenRequested("a.pdf".into()));
 
-        assert_eq!(effect, Effect::LoadDocument("a.pdf".into()));
+        assert_eq!(
+            effect,
+            Effect::LoadDocument {
+                path: "a.pdf".into(),
+                password: None
+            }
+        );
         assert!(matches!(state.document(), DocumentState::Loading { .. }));
         assert_eq!(state.status_line(), "Abriendo a.pdf…");
     }
@@ -262,7 +354,94 @@ mod tests {
 
         assert!(matches!(
             state.document(),
-            DocumentState::Loading { path } if path.as_path() == std::path::Path::new("new.pdf")
+            DocumentState::Loading { path, .. } if path.as_path() == std::path::Path::new("new.pdf")
         ));
+    }
+
+    fn password_required() -> LoadResult {
+        Err(Arc::new(DocumentError::PasswordRequired))
+    }
+
+    #[test]
+    fn encrypted_document_asks_for_password_then_retries_with_it() {
+        let mut state = AppState::default();
+        let _ = state.update(Action::OpenRequested("c.pdf".into()));
+        let _ = state.update(Action::DocumentLoaded {
+            path: "c.pdf".into(),
+            result: password_required(),
+        });
+        assert!(matches!(
+            state.document(),
+            DocumentState::PasswordRequired {
+                attempted: false,
+                ..
+            }
+        ));
+        assert_eq!(state.status_line(), "c.pdf está protegido con contraseña.");
+
+        let effect = state.update(Action::PasswordSubmitted(Password::new("secreto")));
+        assert_eq!(
+            effect,
+            Effect::LoadDocument {
+                path: "c.pdf".into(),
+                password: Some(Password::new("secreto"))
+            }
+        );
+        assert!(matches!(
+            state.document(),
+            DocumentState::Loading {
+                with_password: true,
+                ..
+            }
+        ));
+
+        // Contraseña incorrecta: se vuelve a pedir, avisando.
+        let _ = state.update(Action::DocumentLoaded {
+            path: "c.pdf".into(),
+            result: password_required(),
+        });
+        assert!(matches!(
+            state.document(),
+            DocumentState::PasswordRequired {
+                attempted: true,
+                ..
+            }
+        ));
+        assert_eq!(state.status_line(), "Contraseña incorrecta para c.pdf.");
+    }
+
+    #[test]
+    fn cancelling_the_password_closes_the_request() {
+        let mut state = AppState::default();
+        let _ = state.update(Action::OpenRequested("c.pdf".into()));
+        let _ = state.update(Action::DocumentLoaded {
+            path: "c.pdf".into(),
+            result: password_required(),
+        });
+
+        assert_eq!(state.update(Action::PasswordCancelled), Effect::None);
+        assert!(matches!(state.document(), DocumentState::Empty));
+    }
+
+    #[test]
+    fn passwords_outside_a_request_are_ignored() {
+        let mut state = AppState::default();
+        assert_eq!(
+            state.update(Action::PasswordSubmitted(Password::new("x"))),
+            Effect::None
+        );
+        assert_eq!(state.update(Action::PasswordCancelled), Effect::None);
+        assert!(matches!(state.document(), DocumentState::Empty));
+    }
+
+    #[test]
+    fn passwords_are_not_logged() {
+        let password = Password::new("secreto");
+        assert_eq!(password.as_str(), "secreto");
+        let effect = Effect::LoadDocument {
+            path: "c.pdf".into(),
+            password: Some(password),
+        };
+        assert!(!format!("{effect:?}").contains("secreto"));
     }
 }

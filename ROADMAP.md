@@ -9,13 +9,14 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 ## Dónde estamos
 
 > **Hito actual: M2, Modelo de documento (🚧).** M1 cerrado (99,74 % del
-> corpus abierto, 0 pánicos, fuzzing de 15 minutos sin fallos). Entrega 1 de
-> M2 hecha: árbol de páginas con herencia y tolerancia a árboles rotos; en el
-> corpus, 1165 de 1170 documentos dan páginas (2309 en total) y los 5 que no
-> están rotos o usan Brotli. Ver [docs/rendimiento.md](docs/rendimiento.md).
+> corpus abierto, 0 pánicos, fuzzing de 15 minutos sin fallos). Entregas 1 y
+> 2 de M2 hechas: árbol de páginas con herencia y tolerancia a árboles rotos,
+> y descifrado de solo lectura (RC4, AES-128 y AES-256). En el corpus se leen
+> 26 de los 27 cifrados (el otro tiene `/Encrypt` destruido) y 1165 de 1170
+> documentos dan páginas; los 4 que no, están rotos o usan Brotli. Ver
+> [docs/rendimiento.md](docs/rendimiento.md).
 >
-> **Siguiente entrega:** descifrado de solo lectura (desbloquea 27 PDFs del
-> corpus) o metadatos.
+> **Siguiente entrega:** metadatos (Info y XMP) y `pdfu info` ampliado.
 >
 > _Última actualización: 2026-12-17_
 
@@ -124,12 +125,18 @@ carga perezosa. Ver [ADR 0002](docs/adr/0002-parser-propio.md).
 - [x] Tolerancia a árboles rotos y búsqueda de `/Type /Page` como último recurso
 - [x] `pdfu pages`, páginas en `pdfu info` y en la GUI; benchmark y fuzz target del documento
 
+**Entrega 2 ✅**
+- [x] Descifrado de solo lectura con el Standard Security Handler, revisiones 2 a 6: RC4 de 40 a 128 bits, AES-128 y AES-256, con filtros de cifrado (`/CF`, `/StmF`, `/StrF`, `/EFF`, `/Crypt`) y `/EncryptMetadata` ([ADR 0007](docs/adr/0007-descifrado.md))
+- [x] Contraseñas de usuario y de propietario; SASLprep en R5/R6. La contraseña vacía se prueba sola
+- [x] Un archivo sin la contraseña se abre igualmente para inspeccionarlo; `pdfu-document` pide la contraseña (`DocumentError::PasswordRequired`)
+- [x] `pdfu --password` (o `PDFU_PASSWORD`), cifrado y permisos en `pdfu info`; petición de contraseña en la GUI
+- [x] Fixtures cifrados por una implementación independiente (Python y OpenSSL) contrastada con poppler; contraseñas del corpus tomadas de pdf.js
+
 **Entregas siguientes**
 - [ ] Metadatos: diccionario Info y XMP básico
 - [ ] Marcadores (outline), destinos y árboles de nombres
-- [ ] Descifrado de solo lectura (Standard Security Handler: RC4 y AES-128/256 con RustCrypto). Muchos PDFs reales usan contraseña vacía
 - [ ] `pdfu info` ampliado: páginas, metadatos y marcadores (salida de texto y `--json`)
-- [ ] Parser de objetos más tolerante, como pdf.js: saltar tokens inválidos dentro de diccionarios y arrays. Casos del corpus: nombres con espacios (`/Arial,Unicode MS`), `)` sueltos y `26  R` sin generación; con eso se abriría uno de los 3 fatales
+- [ ] Parser de objetos más tolerante, como pdf.js: saltar tokens inválidos dentro de diccionarios y arrays. Casos del corpus: nombres con espacios (`/Arial,Unicode MS`), `)` sueltos, `26  R` sin generación y objetos vacíos (`1 0 obj endobj`); con eso se abriría uno de los 3 fatales
 - [ ] Medir el criterio de salida: comparar páginas y metadatos del corpus con una referencia externa (p. ej. `pdfinfo` como oráculo solo en pruebas, sin enlazarlo)
 
 **Criterio de salida:** número de páginas y metadatos correctos en todo el corpus.
@@ -209,6 +216,8 @@ Entregables:
 - [ ] Fuera de alcance: XFA y JavaScript
 
 ## M11 · Seguridad: cifrado y contraseñas ⏳
+
+El descifrado de lectura ya está hecho (M2).
 
 - [ ] Cifrar al guardar (AES-256) y gestionar permisos
 - [ ] Quitar la contraseña conocida

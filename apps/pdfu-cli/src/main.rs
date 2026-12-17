@@ -9,12 +9,17 @@ use std::process::ExitCode;
 
 use anyhow::{Context as _, bail};
 use clap::{Parser, Subcommand};
-use pdfu_document::Document;
-use pdfu_syntax::{File, ObjectId, XrefEntry};
+use pdfu_document::{Document, DocumentError, Encryption};
+use pdfu_syntax::{EncryptionStatus, File, ObjectId, XrefEntry};
 
 #[derive(Debug, Parser)]
 #[command(name = "pdfu", version, about = "Utilidad PDF en Rust puro")]
 struct Cli {
+    /// Contraseña de usuario o de propietario de un PDF cifrado. Sin ella se
+    /// prueba la contraseña vacía.
+    #[arg(long, global = true, env = "PDFU_PASSWORD", hide_env_values = true)]
+    password: Option<String>,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -45,7 +50,8 @@ enum Command {
         file: PathBuf,
         /// Número del objeto stream.
         number: u32,
-        /// Escribir los datos tal como están en el archivo, sin aplicar filtros.
+        /// Escribir los datos tal como están en el archivo, sin descifrar ni
+        /// aplicar filtros.
         #[arg(long)]
         raw: bool,
     },
@@ -78,16 +84,17 @@ fn is_broken_pipe(error: &anyhow::Error) -> bool {
 }
 
 fn run(cli: Cli, out: &mut impl Write) -> anyhow::Result<()> {
+    let password = cli.password.as_deref();
     match cli.command {
-        Command::Info { file } => info(&file, out),
-        Command::Pages { file } => pages(&file, out),
-        Command::Objects { file, number } => objects(&file, number, out),
-        Command::Stream { file, number, raw } => stream(&file, number, raw, out),
+        Command::Info { file } => info(&file, password, out),
+        Command::Pages { file } => pages(&file, password, out),
+        Command::Objects { file, number } => objects(&file, password, number, out),
+        Command::Stream { file, number, raw } => stream(&file, password, number, raw, out),
     }
 }
 
-fn info(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
-    let document = open_document(path)?;
+fn info(path: &Path, password: Option<&str>, out: &mut impl Write) -> anyhow::Result<()> {
+    let document = open_document(path, password)?;
     writeln!(out, "file:      {}", path.display())?;
     writeln!(out, "version:   {}", document.version())?;
     writeln!(out, "size:      {} bytes", document.byte_len())?;
@@ -95,13 +102,55 @@ fn info(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
     if let Some(page) = document.page(0) {
         writeln!(out, "page size: {}", describe_size(page.size()))?;
     }
-    let encrypted = if document.is_encrypted() { "yes" } else { "no" };
-    writeln!(out, "encrypted: {encrypted}")?;
+    match document.encryption() {
+        None => writeln!(out, "encrypted: no")?,
+        Some(encryption) => {
+            writeln!(out, "encrypted: yes ({})", describe_encryption(encryption))?;
+            writeln!(out, "allowed:   {}", describe_permissions(encryption))?;
+        }
+    }
     Ok(())
 }
 
-fn pages(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
-    let document = open_document(path)?;
+/// `AES-256, R6; user password`.
+fn describe_encryption(encryption: &Encryption) -> String {
+    let cipher = encryption
+        .cipher()
+        .map_or_else(|| "unknown cipher".to_owned(), |cipher| cipher.to_string());
+    let revision = encryption
+        .revision()
+        .map_or_else(String::new, |revision| format!(", R{revision}"));
+    format!("{cipher}{revision}; {}", encryption.status())
+}
+
+/// Permisos concedidos: todos con la contraseña de propietario.
+fn describe_permissions(encryption: &Encryption) -> String {
+    if encryption.status() == &EncryptionStatus::OwnerPassword {
+        return "all (owner password)".to_owned();
+    }
+    let permissions = encryption.permissions();
+    let granted: Vec<&str> = [
+        (permissions.can_print(), "print"),
+        (permissions.can_print_high_quality(), "print high quality"),
+        (permissions.can_modify(), "modify"),
+        (permissions.can_copy(), "copy"),
+        (permissions.can_annotate(), "annotate"),
+        (permissions.can_fill_forms(), "fill forms"),
+        (permissions.can_extract_for_accessibility(), "accessibility"),
+        (permissions.can_assemble(), "assemble"),
+    ]
+    .into_iter()
+    .filter_map(|(granted, name)| granted.then_some(name))
+    .collect();
+    if granted.is_empty() {
+        "none".to_owned()
+    } else {
+        granted.join(", ")
+    }
+}
+
+fn pages(path: &Path, password: Option<&str>, out: &mut impl Write) -> anyhow::Result<()> {
+    let document = open_document(path, password)?;
     writeln!(out, "page  object    rotate  size (pt)")?;
     for (number, page) in (1..).zip(document.pages()) {
         let object = page
@@ -117,9 +166,20 @@ fn pages(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn open_document(path: &Path) -> anyhow::Result<Document> {
-    let document =
-        Document::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+fn open_document(path: &Path, password: Option<&str>) -> anyhow::Result<Document> {
+    let document = match Document::open_with_password(path, password.unwrap_or("")) {
+        Ok(document) => document,
+        Err(DocumentError::PasswordRequired) if password.is_some() => {
+            bail!("cannot open {}: incorrect password", path.display())
+        }
+        Err(DocumentError::PasswordRequired) => bail!(
+            "cannot open {}: the document is encrypted and needs a password (use --password)",
+            path.display()
+        ),
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot open {}", path.display()));
+        }
+    };
     if document.file().is_recovered() {
         eprintln!("note: damaged cross-reference table, rebuilt by scanning the file");
     }
@@ -162,11 +222,22 @@ fn paper_name(width: f64, height: f64) -> Option<&'static str> {
         .map(|&(name, ..)| name)
 }
 
-fn open_file(path: &Path) -> anyhow::Result<File> {
+/// Archivo a nivel de objetos. Si está cifrado y no se puede descifrar se
+/// abre igualmente, para inspeccionar su estructura.
+fn open_file(path: &Path, password: Option<&str>) -> anyhow::Result<File> {
     let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-    let file = File::parse(bytes).with_context(|| format!("cannot parse {}", path.display()))?;
+    let file = File::parse_with_password(bytes, password.unwrap_or(""))
+        .with_context(|| format!("cannot parse {}", path.display()))?;
     if file.is_recovered() {
         eprintln!("note: damaged cross-reference table, rebuilt by scanning the file");
+    }
+    if let Some(encryption) = file.encryption()
+        && !encryption.is_document_readable()
+    {
+        eprintln!(
+            "note: encrypted file ({}): strings and streams are not decrypted",
+            encryption.status()
+        );
     }
     Ok(file)
 }
@@ -185,8 +256,13 @@ fn in_use_ids(file: &File, only: Option<u32>) -> Vec<ObjectId> {
         .collect()
 }
 
-fn objects(path: &Path, only: Option<u32>, out: &mut impl Write) -> anyhow::Result<()> {
-    let file = open_file(path)?;
+fn objects(
+    path: &Path,
+    password: Option<&str>,
+    only: Option<u32>,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
+    let file = open_file(path, password)?;
     let ids = in_use_ids(&file, only);
 
     match only {
@@ -211,8 +287,14 @@ fn objects(path: &Path, only: Option<u32>, out: &mut impl Write) -> anyhow::Resu
     Ok(())
 }
 
-fn stream(path: &Path, number: u32, raw: bool, out: &mut impl Write) -> anyhow::Result<()> {
-    let file = open_file(path)?;
+fn stream(
+    path: &Path,
+    password: Option<&str>,
+    number: u32,
+    raw: bool,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
+    let file = open_file(path, password)?;
     let Some(&id) = in_use_ids(&file, Some(number)).first() else {
         bail!("object {number} is not in use in the xref");
     };
