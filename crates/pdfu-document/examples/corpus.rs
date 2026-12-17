@@ -1,14 +1,16 @@
-//! Recorre un corpus de PDFs y resume cómo los lee `pdfu-syntax`.
+//! Recorre un corpus de PDFs y resume cómo los leen `pdfu-syntax` y
+//! `pdfu-document`.
 //!
 //! ```sh
-//! cargo run --release -p pdfu-syntax --example corpus -- [--min-open-percent 99] DIR...
+//! cargo run --release -p pdfu-document --example corpus -- [--min-open-percent 99] DIR...
 //! ```
 //!
 //! Por cada archivo: `File::parse`, todos los objetos de la xref y todos sus
-//! streams decodificados. Un archivo es **fatal** si no se puede abrir (o si
-//! algo entra en pánico, lo que nunca debería pasar). Termina con error si el
-//! porcentaje de archivos abiertos queda por debajo del mínimo pedido.
-//! Normalmente se usa a través de `scripts/corpus.sh run`.
+//! streams decodificados; después, el catálogo y el árbol de páginas. Un
+//! archivo es **fatal** si `File::parse` falla (o si algo entra en pánico, lo
+//! que nunca debería pasar). Termina con error si el porcentaje de archivos
+//! abiertos queda por debajo del mínimo pedido. Normalmente se usa a través de
+//! `scripts/corpus.sh run`.
 #![allow(
     clippy::print_stdout,
     reason = "herramienta de línea de comandos para desarrolladores"
@@ -21,6 +23,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use pdfu_document::Document;
 use pdfu_syntax::{File, ObjectId, XrefEntry};
 
 /// Resultado de un archivo.
@@ -32,6 +35,9 @@ enum Outcome {
         encrypted: bool,
         objects: usize,
         errors: BTreeMap<String, usize>,
+        /// Páginas y si salen de recuperar el árbol, o el error del
+        /// catálogo.
+        pages: Result<(usize, bool), String>,
     },
     /// `File::parse` falló.
     Fatal(String),
@@ -189,12 +195,29 @@ fn read_everything(bytes: Vec<u8>) -> Outcome {
         }
     }
 
+    let recovered = file.is_recovered();
+    let encrypted = file.trailer().contains_key(b"Encrypt");
+    let pages = Document::from_file(file)
+        .map(|document| (document.page_count(), document.pages_recovered()))
+        .map_err(|error| error_chain(&error));
     Outcome::Opened {
-        recovered: file.is_recovered(),
-        encrypted: file.trailer().contains_key(b"Encrypt"),
+        recovered,
+        encrypted,
         objects: ids.len(),
         errors,
+        pages,
     }
+}
+
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message.push_str(": ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    message
 }
 
 /// Clase de un error: el mensaje con las palabras numéricas sustituidas por
@@ -230,11 +253,107 @@ fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
         .unwrap_or_else(|| "panic".into())
 }
 
+/// Recuento de los informes, listo para imprimir.
+#[derive(Default)]
+struct Tally<'r> {
+    total: usize,
+    opened: usize,
+    clean: usize,
+    recovered: usize,
+    encrypted: usize,
+    objects: usize,
+    /// Archivos sin cifrar con objetos ilegibles, y cuántos.
+    with_errors: Vec<(&'r Report, usize)>,
+    /// Clase de error -> (archivos, objetos, un archivo de ejemplo).
+    error_kinds: BTreeMap<&'r str, (usize, usize, &'r Path)>,
+    fatal: Vec<(&'r Report, &'r str)>,
+    panics: Vec<(&'r Report, &'r str)>,
+    pages: usize,
+    tree_recovered: usize,
+    without_catalog: Vec<(&'r Report, &'r str)>,
+    /// Documentos sin páginas, y si están cifrados.
+    without_pages: Vec<(&'r Report, bool)>,
+}
+
+impl<'r> Tally<'r> {
+    fn new(reports: &'r [Report]) -> Self {
+        let mut tally = Self {
+            total: reports.len(),
+            ..Self::default()
+        };
+        for report in reports {
+            match &report.outcome {
+                Outcome::Opened {
+                    recovered,
+                    encrypted,
+                    objects,
+                    errors,
+                    pages,
+                } => {
+                    tally.opened += 1;
+                    tally.objects += objects;
+                    tally.recovered += usize::from(*recovered);
+                    tally.encrypted += usize::from(*encrypted);
+                    tally.add_errors(report, errors, *encrypted);
+                    match pages {
+                        Ok((0, _)) => tally.without_pages.push((report, *encrypted)),
+                        Ok((count, tree_recovered)) => {
+                            tally.pages += count;
+                            tally.tree_recovered += usize::from(*tree_recovered);
+                        }
+                        Err(error) => tally.without_catalog.push((report, error)),
+                    }
+                }
+                Outcome::Fatal(error) => tally.fatal.push((report, error)),
+                Outcome::Panic(message) => tally.panics.push((report, message)),
+            }
+        }
+        tally
+            .with_errors
+            .sort_by_key(|&(_, failed)| std::cmp::Reverse(failed));
+        tally
+    }
+
+    /// Los errores de los archivos cifrados no cuentan: sin descifrar, sus
+    /// streams no se pueden leer.
+    fn add_errors(
+        &mut self,
+        report: &'r Report,
+        errors: &'r BTreeMap<String, usize>,
+        encrypted: bool,
+    ) {
+        let failed: usize = errors.values().sum();
+        if failed == 0 {
+            self.clean += 1;
+        } else if !encrypted {
+            self.with_errors.push((report, failed));
+            for (kind, count) in errors {
+                let entry = self.error_kinds.entry(kind).or_insert((0, 0, &report.path));
+                entry.0 += 1;
+                entry.1 += count;
+            }
+        }
+    }
+
+    /// Porcentaje de archivos abiertos; 0 si hubo algún pánico.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "contadores pequeños convertidos a porcentaje"
+    )]
+    fn percent(&self, n: usize) -> f64 {
+        100.0 * n as f64 / self.total as f64
+    }
+
+    fn open_percent(&self) -> f64 {
+        if self.panics.is_empty() {
+            self.percent(self.opened)
+        } else {
+            0.0
+        }
+    }
+}
+
 /// Imprime el resumen y devuelve el porcentaje de archivos abiertos.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "contadores pequeños convertidos a porcentaje"
-)]
 fn summarize(reports: &[Report], dirs: &[PathBuf]) -> f64 {
     let name = |path: &Path| {
         let relative = dirs
@@ -243,88 +362,9 @@ fn summarize(reports: &[Report], dirs: &[PathBuf]) -> f64 {
             .unwrap_or(path);
         relative.display().to_string()
     };
-    let total = reports.len();
-    let mut opened = 0;
-    let mut clean = 0;
-    let mut recovered = 0;
-    let mut encrypted = 0;
-    let mut objects = 0;
-    let mut with_errors: Vec<(&Report, usize)> = Vec::new();
-    // Clase -> (archivos, objetos, un archivo de ejemplo).
-    let mut error_kinds: BTreeMap<&str, (usize, usize, &Path)> = BTreeMap::new();
-    let mut fatal: Vec<(&Report, &str)> = Vec::new();
-    let mut panics: Vec<(&Report, &str)> = Vec::new();
-
-    for report in reports {
-        match &report.outcome {
-            Outcome::Opened {
-                recovered: was_recovered,
-                encrypted: is_encrypted,
-                objects: count,
-                errors,
-            } => {
-                opened += 1;
-                objects += count;
-                recovered += usize::from(*was_recovered);
-                encrypted += usize::from(*is_encrypted);
-                let failed: usize = errors.values().sum();
-                if failed == 0 {
-                    clean += 1;
-                } else if !is_encrypted {
-                    with_errors.push((report, failed));
-                    for (kind, count) in errors {
-                        let entry = error_kinds.entry(kind).or_insert((0, 0, &report.path));
-                        entry.0 += 1;
-                        entry.1 += count;
-                    }
-                }
-            }
-            Outcome::Fatal(error) => fatal.push((report, error)),
-            Outcome::Panic(message) => panics.push((report, message)),
-        }
-    }
-
-    let percent = |n: usize| 100.0 * n as f64 / total as f64;
-    println!("Archivos:                    {total}");
-    println!(
-        "Abiertos:                    {opened} ({:.2} %)",
-        percent(opened)
-    );
-    println!(
-        "  sin ningún error:          {clean} ({:.2} %)",
-        percent(clean)
-    );
-    println!("  con la xref reconstruida:  {recovered}");
-    println!("  cifrados (descifrado: M2): {encrypted}");
-    println!("  con objetos ilegibles:     {}", with_errors.len());
-    println!("Fatales:                     {}", fatal.len());
-    println!("Pánicos (bugs):              {}", panics.len());
-    println!("Objetos leídos:              {objects}");
-
-    if !error_kinds.is_empty() {
-        println!("\nErrores en objetos de archivos sin cifrar (archivos, objetos):");
-        for (kind, (files, count, example)) in &error_kinds {
-            println!("  {files:>4} {count:>6}  {kind}");
-            println!("              p. ej. {}", name(example));
-        }
-        with_errors.sort_by_key(|&(_, failed)| std::cmp::Reverse(failed));
-        println!("\nArchivos con más objetos ilegibles:");
-        for (report, failed) in with_errors.iter().take(10) {
-            println!("  {failed:>6}  {}", name(&report.path));
-        }
-    }
-    if !fatal.is_empty() {
-        println!("\nFatales:");
-        for (report, error) in &fatal {
-            println!("  {}: {error}", name(&report.path));
-        }
-    }
-    if !panics.is_empty() {
-        println!("\nPÁNICOS:");
-        for (report, message) in &panics {
-            println!("  {}: {message}", name(&report.path));
-        }
-    }
+    let tally = Tally::new(reports);
+    print_totals(&tally);
+    print_details(&tally, &name);
 
     let mut slowest: Vec<&Report> = reports.iter().collect();
     slowest.sort_by_key(|report| std::cmp::Reverse(report.elapsed));
@@ -336,10 +376,73 @@ fn summarize(reports: &[Report], dirs: &[PathBuf]) -> f64 {
             name(&report.path)
         );
     }
+    tally.open_percent()
+}
 
-    if panics.is_empty() {
-        percent(opened)
-    } else {
-        0.0
+fn print_totals(t: &Tally<'_>) {
+    println!("Archivos:                    {}", t.total);
+    println!(
+        "Abiertos:                    {} ({:.2} %)",
+        t.opened,
+        t.percent(t.opened)
+    );
+    println!(
+        "  sin ningún error:          {} ({:.2} %)",
+        t.clean,
+        t.percent(t.clean)
+    );
+    println!("  con la xref reconstruida:  {}", t.recovered);
+    println!("  cifrados (descifrado: M2): {}", t.encrypted);
+    println!("  con objetos ilegibles:     {}", t.with_errors.len());
+    println!("Fatales:                     {}", t.fatal.len());
+    println!("Pánicos (bugs):              {}", t.panics.len());
+    println!("Objetos leídos:              {}", t.objects);
+
+    let encrypted_without_pages = t.without_pages.iter().filter(|(_, e)| *e).count();
+    println!("\nDocumentos (pdfu-document)");
+    println!(
+        "  con páginas:               {}",
+        t.opened - t.without_catalog.len() - t.without_pages.len()
+    );
+    println!("  · con el árbol recuperado: {}", t.tree_recovered);
+    println!(
+        "  sin páginas:               {} ({encrypted_without_pages} cifrados)",
+        t.without_pages.len()
+    );
+    println!("  sin catálogo válido:       {}", t.without_catalog.len());
+    println!("Páginas:                     {}", t.pages);
+}
+
+fn print_details(t: &Tally<'_>, name: &dyn Fn(&Path) -> String) {
+    if !t.error_kinds.is_empty() {
+        println!("\nErrores en objetos de archivos sin cifrar (archivos, objetos):");
+        for (kind, (files, count, example)) in &t.error_kinds {
+            println!("  {files:>4} {count:>6}  {kind}");
+            println!("              p. ej. {}", name(example));
+        }
+        println!("\nArchivos con más objetos ilegibles:");
+        for (report, failed) in t.with_errors.iter().take(10) {
+            println!("  {failed:>6}  {}", name(&report.path));
+        }
+    }
+    let lists: [(&str, &[(&Report, &str)]); 3] = [
+        ("Sin catálogo válido", &t.without_catalog),
+        ("Fatales", &t.fatal),
+        ("PÁNICOS", &t.panics),
+    ];
+    for (title, list) in lists {
+        if !list.is_empty() {
+            println!("\n{title}:");
+            for (report, error) in list {
+                println!("  {}: {error}", name(&report.path));
+            }
+        }
+    }
+    let unencrypted: Vec<_> = t.without_pages.iter().filter(|(_, e)| !e).collect();
+    if !unencrypted.is_empty() {
+        println!("\nSin páginas (sin cifrar):");
+        for (report, _) in unencrypted {
+            println!("  {}", name(&report.path));
+        }
     }
 }

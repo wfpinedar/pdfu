@@ -423,6 +423,68 @@ def main():
     w.xref_stream(8, b"/Size 10 /Root 1 0 R", {5: (9, 0)})
     w.save("missing-objstm.pdf")
 
+    # Xref legible cuya entrada del catálogo es incorrecta (generación 7):
+    # /Root no lleva a un catálogo y hay que reconstruir.
+    w = Writer()
+    one_page(w)
+    offset, _ = w.pending[1]
+    w.pending[1] = (offset, 7)
+    w.xref(b"/Size 6 /Root 1 0 R")
+    w.save("bad-root-entry.pdf")
+
+    # --- Árbol de páginas (M2; ver README.md) ---
+
+    # Herencia en dos niveles: 4 páginas (3, 6, 7, 5) bajo la raíz 2 y el
+    # nodo intermedio 4.
+    w = Writer()
+    w.obj(1, b"<< /Type /Catalog /Pages 2 0 R >>")
+    w.obj(2, b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 4 "
+             b"/MediaBox [0 0 612 792] /Resources 10 0 R /Rotate 90 >>")
+    w.obj(3, b"<< /Type /Page /Parent 2 0 R /Contents 12 0 R >>")
+    w.obj(4, b"<< /Type /Pages /Parent 2 0 R /Kids [6 0 R 7 0 R] /Count 2 "
+             b"/MediaBox [0 0 595 14 0 R] /Rotate 0 >>")
+    w.obj(5, b"<< /Type /Page /Parent 2 0 R /Contents 12 0 R /Resources 11 0 R "
+             b"/CropBox [-100 -100 300 400] /UserUnit 2 /Rotate 180 >>")
+    w.obj(6, b"<< /Type /Page /Parent 4 0 R /Contents 12 0 R /CropBox [10 10 585 832] >>")
+    w.obj(7, b"<< /Type /Page /Parent 4 0 R /Contents 12 0 R "
+             b"/MediaBox [842 595 0 0] /Rotate -90 >>")
+    w.obj(10, b"<< /Font << /F1 13 0 R >> >>")
+    w.obj(11, b"<< /Font << /F1 13 0 R /F2 13 0 R >> >>")
+    w.stream(12, CONTENT)
+    w.obj(13, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    w.obj(14, b"842")
+    w.xref(b"/Size 15 /Root 1 0 R", free=[8, 9])
+    w.save("page-tree.pdf")
+
+    # Árbol roto: hijos repetidos, ciclo, referencias a objetos inexistentes,
+    # una página directa en /Kids, nodos sin /Type, valores inválidos y
+    # /Count incorrecto. Quedan 4 páginas: 3, 4, la directa y 7.
+    w = Writer()
+    w.obj(1, b"<< /Type /Catalog /Pages 2 0 R >>")
+    w.obj(2, b"<< /Type /Pages /Count 42 /MediaBox [0 0 595 842] /Kids [3 0 R 3 0 R "
+             b"2 0 R 4 0 R 99 0 R << /Type /Page /MediaBox [0 0 100 100] >> "
+             b"5 0 R 6 0 R (no es un nodo)] >>")
+    w.obj(3, b"<< /Type /Page /Parent 2 0 R >>")
+    w.obj(4, b"<< /Parent 2 0 R /Rotate 45 /MediaBox [0 0 /x 10] >>")
+    w.obj(5, b"<< /Type /Pages /Parent 2 0 R /Count 0 >>")
+    w.obj(6, b"<< /Parent 2 0 R /Kids [7 0 R] /Count 1 >>")
+    w.obj(7, b"<< /Type /Page /Parent 6 0 R /MediaBox [0 0 0 0] >>")
+    w.xref(b"/Size 8 /Root 1 0 R")
+    w.save("broken-page-tree.pdf")
+
+    # Sin árbol utilizable (/Pages apunta a un objeto inexistente): las
+    # páginas se buscan por /Type /Page y heredan por /Parent. La 5 es su
+    # propio padre.
+    w = Writer()
+    w.obj(1, b"<< /Type /Catalog /Pages 9 0 R >>")
+    w.obj(2, b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 "
+             b"/MediaBox [0 0 595 842] /Rotate 90 >>")
+    w.obj(3, b"<< /Type /Page /Parent 2 0 R >>")
+    w.obj(4, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+    w.obj(5, b"<< /Type /Page /Parent 5 0 R >>")
+    w.xref(b"/Size 6 /Root 1 0 R")
+    w.save("no-page-tree.pdf")
+
 
 if __name__ == "__main__":
     main()

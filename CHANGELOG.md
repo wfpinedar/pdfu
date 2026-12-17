@@ -32,8 +32,16 @@ el proyecto sigue [SemVer](https://semver.org/lang/es/).
 - Corpus externo de regresión: `scripts/corpus.sh fetch|run` descarga PDFs de pdf.js y py-pdf fijados a un commit y los recorre con el ejemplo `corpus` de `pdfu-syntax`. Ver `docs/rendimiento.md`.
 - Tolerancias nuevas, halladas con el corpus: archivos sin cabecera `%PDF-` válida (se asume 1.7), `/Root` escrito directo en el trailer, números pegados a palabras clave (`58endobj`) y objetos comprimidos cuyo object stream no existe pero que están escritos sueltos.
 - Fixture `missing-objstm.pdf`.
+- M2 (entrega 1): catálogo y árbol de páginas en `pdfu-document`. `Document` se apoya en `pdfu_syntax::File` y expone `page_count`, `page(i)` y `pages`; cada `Page` trae `MediaBox`, `CropBox`, `Rotate` y `Resources` heredados (§7.7.3.4), `/UserUnit` y su tamaño visible. Tipos `Rect` y `Rotation`.
+- Árboles de páginas rotos: ciclos, hijos repetidos, nodos ilegibles o sin `/Type`, páginas directas en `/Kids`, valores inválidos y `/Count` incorrecto. Si el árbol no da ninguna página, se buscan los objetos `/Type /Page` (`Document::pages_recovered`).
+- `Document::from_file`, `Document::catalog` y `Document::is_encrypted`; error `DocumentError::InvalidCatalog`.
+- `pdfu pages <archivo>`; `pdfu info` muestra páginas, tamaño de la primera y si está cifrado. La GUI muestra el número de páginas.
+- Benchmark `open-document` (1000 y 10 000 páginas) y fuzz target `open_document`. El recorrido del corpus pasa a `pdfu-document` y cuenta también catálogos y páginas.
+- Fixtures `page-tree.pdf`, `broken-page-tree.pdf`, `no-page-tree.pdf` y `bad-root-entry.pdf`.
 
 ### Cambiado
+- `Document::from_bytes` analiza el archivo completo (xref, catálogo y páginas), no solo la cabecera.
+- `File::parse` reconstruye la xref también cuando se lee pero `/Root` no lleva a un catálogo (entradas corruptas, p. ej. tras convertir el archivo como texto).
 - Un objeto que la xref da por usado pero que no está definido en ninguna parte del archivo (su offset apunta a otro objeto o fuera del archivo) se lee como `null` (§7.3.10), como en los lectores habituales, en vez de dar `ObjectMismatch`.
 - Los números pegados a letras ya no son `InvalidNumber`: el número termina donde empiezan las letras.
 - `SyntaxErrorKind::UnsupportedXrefStream` desaparece; nuevo `InvalidObjectStream`.

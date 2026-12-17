@@ -2514,7 +2514,9 @@ dependencies = [
 name = "pdfu-document"
 version = "0.0.1"
 dependencies = [
+ "criterion",
  "pdfu-syntax",
+ "proptest",
  "thiserror 2.0.21",
  "tracing",
 ]

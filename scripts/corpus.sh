@@ -45,7 +45,7 @@ run() {
     echo "No hay corpus en $CORPUS_DIR: ejecuta primero 'scripts/corpus.sh fetch'." >&2
     exit 1
   fi
-  cargo run --release --locked -p pdfu-syntax --example corpus -- \
+  cargo run --release --locked -p pdfu-document --example corpus -- \
     --min-open-percent "$MIN_OPEN_PERCENT" "$CORPUS_DIR"
 }
 

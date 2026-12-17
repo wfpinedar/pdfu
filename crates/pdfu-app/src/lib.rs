@@ -125,12 +125,16 @@ impl AppState {
         match &self.document {
             DocumentState::Empty => "Abre un PDF para empezar.".to_owned(),
             DocumentState::Loading { path } => format!("Abriendo {}…", file_name(path)),
-            DocumentState::Loaded(loaded) => format!(
-                "{} · PDF {} · {} bytes",
-                file_name(&loaded.path),
-                loaded.document.version(),
-                loaded.document.byte_len()
-            ),
+            DocumentState::Loaded(loaded) => {
+                let pages = loaded.document.page_count();
+                format!(
+                    "{} · PDF {} · {pages} {} · {} bytes",
+                    file_name(&loaded.path),
+                    loaded.document.version(),
+                    if pages == 1 { "página" } else { "páginas" },
+                    loaded.document.byte_len()
+                )
+            }
             DocumentState::Failed { path, error } => {
                 format!(
                     "No se pudo abrir {}: {}",
@@ -176,10 +180,12 @@ fn error_chain(error: &dyn std::error::Error) -> String {
 mod tests {
     use super::*;
 
+    const MINIMAL: &[u8] = include_bytes!("../../../tests/fixtures/minimal.pdf");
+
     fn pdf(path: &str) -> LoadedDocument {
         LoadedDocument {
             path: PathBuf::from(path),
-            document: Document::from_bytes(b"%PDF-1.7\n".to_vec()).unwrap(),
+            document: Document::from_bytes(MINIMAL).unwrap(),
         }
     }
 
@@ -220,7 +226,10 @@ mod tests {
         assert_eq!(effect, Effect::None);
         assert!(matches!(state.document(), DocumentState::Loaded(_)));
         assert_eq!(state.window_title(), "a.pdf — pdfu");
-        assert_eq!(state.status_line(), "a.pdf · PDF 1.7 · 9 bytes");
+        assert_eq!(
+            state.status_line(),
+            format!("a.pdf · PDF 1.7 · 1 página · {} bytes", MINIMAL.len())
+        );
     }
 
     #[test]

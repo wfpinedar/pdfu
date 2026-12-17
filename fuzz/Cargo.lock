@@ -85,10 +85,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdfu-document"
+version = "0.0.1"
+dependencies = [
+ "pdfu-syntax",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "pdfu-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "pdfu-document",
  "pdfu-syntax",
 ]
 

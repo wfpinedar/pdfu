@@ -10,6 +10,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 pdfu-syntax = { path = "../crates/pdfu-syntax" }
+pdfu-document = { path = "../crates/pdfu-document" }
 
 # Crate independiente del workspace principal (necesita nightly).
 [workspace]
@@ -38,6 +39,13 @@ bench = false
 [[bin]]
 name = "decode_filters"
 path = "fuzz_targets/decode_filters.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "open_document"
+path = "fuzz_targets/open_document.rs"
 test = false
 doc = false
 bench = false

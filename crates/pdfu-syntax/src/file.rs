@@ -51,9 +51,10 @@ pub struct File {
 impl File {
     /// Abre un PDF a partir de sus bytes.
     ///
-    /// Si `startxref` o la xref no se pueden leer, o el trailer no tiene
-    /// `/Root`, la xref se reconstruye escaneando el archivo (ver
-    /// [`File::is_recovered`]).
+    /// Si `startxref` o la xref no se pueden leer, o `/Root` no lleva a un
+    /// catálogo, la xref se reconstruye escaneando el archivo (ver
+    /// [`File::is_recovered`]). Si al reconstruir tampoco aparece un
+    /// catálogo, se conserva la xref leída.
     ///
     /// Un archivo sin cabecera `%PDF-x.y` válida se abre igualmente si tiene
     /// una xref legible o un catálogo localizable, como hacen los lectores
@@ -93,13 +94,17 @@ impl File {
             .and_then(|startxref| read_xref_chain(&data, startxref, header.offset));
 
         match read {
-            Ok((xref, trailer)) if trailer.contains_key(b"Root") => {
-                Ok(Self::new(data, header, xref, trailer))
-            }
             Ok((xref, trailer)) => {
-                tracing::warn!("trailer without /Root, rebuilding the cross-reference table");
-                Ok(Self::reconstruct(Arc::clone(&data), header)
-                    .unwrap_or_else(|| Self::new(data, header, xref, trailer)))
+                let file = Self::new(data, header, xref, trailer);
+                if file.is_catalog(file.trailer.get(b"Root")) {
+                    return Ok(file);
+                }
+                // Una xref que se lee pero no lleva al catálogo suele tener
+                // entradas corruptas (p. ej. tras una conversión de texto).
+                tracing::warn!(
+                    "/Root does not lead to a catalog, rebuilding the cross-reference table"
+                );
+                Ok(Self::reconstruct(Arc::clone(&file.data), header).unwrap_or(file))
             }
             Err(error) => {
                 tracing::warn!(%error, "unreadable cross-reference table, rebuilding it");

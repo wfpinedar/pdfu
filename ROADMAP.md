@@ -8,13 +8,14 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 
 ## Dónde estamos
 
-> **Hito actual: M2, Modelo de documento (⏳).** M1 cerrado: la capa
-> sintáctica lee PDFs modernos y rotos de punta a punta. Con el corpus externo
-> (1173 PDFs de pdf.js y py-pdf) se abre el 99,74 % sin errores fatales y sin
-> ningún pánico, y el fuzzing corrió 15 minutos sin fallos. Ver
-> [docs/rendimiento.md](docs/rendimiento.md).
+> **Hito actual: M2, Modelo de documento (🚧).** M1 cerrado (99,74 % del
+> corpus abierto, 0 pánicos, fuzzing de 15 minutos sin fallos). Entrega 1 de
+> M2 hecha: árbol de páginas con herencia y tolerancia a árboles rotos; en el
+> corpus, 1165 de 1170 documentos dan páginas (2309 en total) y los 5 que no
+> están rotos o usan Brotli. Ver [docs/rendimiento.md](docs/rendimiento.md).
 >
-> **Siguiente entrega:** catálogo y árbol de páginas.
+> **Siguiente entrega:** descifrado de solo lectura (desbloquea 27 PDFs del
+> corpus) o metadatos.
 >
 > _Última actualización: 2026-12-17_
 
@@ -22,7 +23,7 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 |---|---|---|---|
 | M0 | Fundaciones | ✅ | |
 | M1 | Capa sintáctica (parser propio) | ✅ | |
-| M2 | Modelo de documento | ⏳ | |
+| M2 | Modelo de documento | 🚧 | |
 | M3 | Renderizado v1 | ⏳ 🔀 | |
 | M4 | Visor en la GUI | ⏳ | |
 | M5 | Texto: extracción, búsqueda y selección | ⏳ | |
@@ -113,17 +114,23 @@ carga perezosa. Ver [ADR 0002](docs/adr/0002-parser-propio.md).
 **Criterio de salida:** el 99 % o más del corpus se abre sin errores fatales y el fuzzing corre 15 minutos sin fallos.
 ✅ Cumplido el 2026-12-17: 1170 de 1173 (99,74 %), 0 pánicos; `parse_file` 15 min (181 000 ejecuciones) y el resto de targets sin fallos.
 
-## M2 · Modelo de documento ⏳
+## M2 · Modelo de documento 🚧
 
 **Objetivo:** ver un PDF como documento: páginas, metadatos y estructura.
 
-- [ ] Catálogo y árbol de páginas, con herencia de `Resources`, `MediaBox`, `CropBox` y `Rotate`
-- [ ] Número de páginas y geometría de cada una
+**Entrega 1 ✅**
+- [x] Catálogo y árbol de páginas, con herencia de `Resources`, `MediaBox`, `CropBox` y `Rotate`
+- [x] Número de páginas y geometría de cada una (`CropBox` recortado, rotación, `/UserUnit`)
+- [x] Tolerancia a árboles rotos y búsqueda de `/Type /Page` como último recurso
+- [x] `pdfu pages`, páginas en `pdfu info` y en la GUI; benchmark y fuzz target del documento
+
+**Entregas siguientes**
 - [ ] Metadatos: diccionario Info y XMP básico
 - [ ] Marcadores (outline), destinos y árboles de nombres
 - [ ] Descifrado de solo lectura (Standard Security Handler: RC4 y AES-128/256 con RustCrypto). Muchos PDFs reales usan contraseña vacía
 - [ ] `pdfu info` ampliado: páginas, metadatos y marcadores (salida de texto y `--json`)
 - [ ] Parser de objetos más tolerante, como pdf.js: saltar tokens inválidos dentro de diccionarios y arrays. Casos del corpus: nombres con espacios (`/Arial,Unicode MS`), `)` sueltos y `26  R` sin generación; con eso se abriría uno de los 3 fatales
+- [ ] Medir el criterio de salida: comparar páginas y metadatos del corpus con una referencia externa (p. ej. `pdfinfo` como oráculo solo en pruebas, sin enlazarlo)
 
 **Criterio de salida:** número de páginas y metadatos correctos en todo el corpus.
 

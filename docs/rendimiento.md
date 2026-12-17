@@ -6,13 +6,14 @@ PDFs reales. Ninguna versiona archivos grandes en el repositorio.
 ## Benchmarks (`criterion`)
 
 ```sh
-cargo bench -p pdfu-syntax                      # completo (~2 min)
+cargo bench -p pdfu-syntax                      # capa sintáctica (~2 min)
+cargo bench -p pdfu-document                    # modelo de documento
 cargo bench -p pdfu-syntax -- --quick           # rápido, menos preciso
 cargo bench -p pdfu-syntax -- open/             # solo un grupo
 ```
 
-Los PDFs se generan en memoria al empezar ([benches/syntax.rs](../crates/pdfu-syntax/benches/syntax.rs)),
-de forma determinista:
+Los PDFs se generan en memoria al empezar, de forma determinista. En
+[pdfu-syntax](../crates/pdfu-syntax/benches/syntax.rs):
 
 | PDF | Contenido |
 |---|---|
@@ -26,6 +27,11 @@ de forma determinista:
 | `load-all-objects/*` | `File::parse` y después todos los objetos de la xref |
 | `recover/*` | Apertura sin `startxref`: escaneo y reconstrucción de la xref |
 | `decode/flate` | `FlateDecode` de 1 MiB de contenido típico |
+
+En [pdfu-document](../crates/pdfu-document/benches/document.rs),
+`open-document/1000` y `open-document/10000`: `Document::from_bytes` (xref,
+catálogo y árbol de páginas completo) con árboles equilibrados de nodos de 10
+hijos, cuyas páginas heredan `MediaBox` y `Resources` de la raíz.
 
 Para comparar un cambio, `criterion` guarda una línea base con nombre:
 
@@ -55,6 +61,8 @@ usa `decode/flate` (que casi nunca cambia) como control del ruido.
 | `recover/classic-1000` | 4.75 ms |
 | `recover/modern-1000` | 2.55 ms |
 | `decode/flate` | 839 µs (1.2 GiB/s) |
+| `open-document/1000` | 2.8 ms |
+| `open-document/10000` | 26.4 ms |
 
 ## Corpus externo de regresión
 
@@ -75,11 +83,12 @@ Los archivos no se redistribuyen: cada uno conserva la licencia de su proyecto.
 Para cambiar de versión, se actualiza el commit en el script (la caché de la CI
 depende del contenido del script, así que se renueva sola).
 
-`run` ejecuta el ejemplo [`corpus`](../crates/pdfu-syntax/examples/corpus.rs)
+`run` ejecuta el ejemplo [`corpus`](../crates/pdfu-document/examples/corpus.rs)
 en modo release. Por cada archivo, en paralelo: `File::parse`, todos los
-objetos de la xref (también los comprimidos) y todos los streams
-decodificados, con `catch_unwind` para que un pánico se informe como bug en vez
-de abortar. Clasifica cada archivo:
+objetos de la xref (también los comprimidos), todos los streams decodificados
+y, por último, el documento (catálogo y árbol de páginas). Todo va dentro de
+`catch_unwind` para que un pánico se informe como bug en vez de abortar.
+Clasifica cada archivo:
 
 - **Fatal:** `File::parse` falla. Es lo que mide el criterio de salida de M1.
 - **Abierto**, con o sin objetos ilegibles; los errores se agrupan por clase,
@@ -88,10 +97,14 @@ de abortar. Clasifica cada archivo:
   hasta M2, así que sus errores no se cuentan.
 - **Pánico:** siempre es un bug, y hace fallar la ejecución.
 
+Y cada documento abierto: con páginas (indicando si el árbol se recuperó
+buscando `/Type /Page`), sin páginas o sin catálogo válido, con la lista de
+los dudosos.
+
 La CI lo ejecuta en cada push y pull request (job `corpus`).
 
 También se puede usar con cualquier carpeta: `cargo run --release -p
-pdfu-syntax --example corpus -- ~/Documentos`.
+pdfu-document --example corpus -- ~/Documentos`.
 
 ### Resultados al cerrar M1
 
@@ -120,6 +133,19 @@ y diccionarios con sintaxis rota (nombres con espacios, `)` sueltos).
 Recorrer el corpus completo (125 000 objetos, todos los streams decodificados)
 lleva unos 5 s en release con 16 hilos; el archivo más lento, menos de 0,7 s.
 
+### Resultados de M2, entrega 1
+
+La reconstrucción de la xref cuando `/Root` no lleva a un catálogo abrió del
+todo 2 archivos más: 31 con la xref reconstruida y 1139 sin ningún error. A
+nivel de documento:
+
+| Resultado | Documentos |
+|---|---|
+| Con páginas | 1165 (2309 páginas) |
+| · árbol recuperado buscando `/Type /Page` | 10 (7 cifrados, cuya raíz está en un object stream cifrado) |
+| Sin páginas | 5: 4 rotos o con todo en object streams Brotli, 1 cifrado |
+| Sin catálogo válido | 0 |
+
 ## Fuzzing
 
 ```sh
@@ -128,10 +154,12 @@ cargo +nightly fuzz run parse_file -- -max_total_time=900
 ```
 
 Targets: `parse_header`, `parse_object`, `parse_file` (abre, carga todos los
-objetos y decodifica los streams con un límite de 16 MiB) y `decode_filters`.
+objetos y decodifica los streams con un límite de 16 MiB), `decode_filters` y
+`open_document` (catálogo, árbol de páginas y geometría: tamaños siempre
+finitos).
 En la CI corren 60 s por target en cada push y 15 minutos los lunes. Como
-semilla de `parse_file` se usan los fixtures y los PDFs de menos de 64 KiB del
-corpus externo.
+semilla de `parse_file` y `open_document` se usan los fixtures y los PDFs de
+menos de 64 KiB del corpus externo.
 
 ### Resultados al cerrar M1
 
@@ -143,3 +171,8 @@ En Linux (WSL, nightly), sin ningún fallo:
 | `parse_object` | 5 min | 2,1 M |
 | `decode_filters` | 5 min | 3,4 M |
 | `parse_header` | 1 min | 1,5 M |
+
+### Resultados de M2, entrega 1
+
+`open_document` 5 min (77 000 ejecuciones, 922 semillas) y `parse_file` 2 min
+tras los cambios en `File::parse`, sin ningún fallo.

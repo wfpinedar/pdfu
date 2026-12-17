@@ -29,7 +29,24 @@ fn opening_a_real_pdf_ends_loaded() {
     run(&mut state, Action::OpenRequested(fixture("minimal.pdf")));
 
     assert!(matches!(state.document(), DocumentState::Loaded(_)));
-    assert!(state.status_line().starts_with("minimal.pdf · PDF 1.7 · "));
+    assert!(
+        state
+            .status_line()
+            .starts_with("minimal.pdf · PDF 1.7 · 1 página · ")
+    );
+}
+
+#[test]
+fn status_line_counts_pages() {
+    let mut state = AppState::default();
+
+    run(&mut state, Action::OpenRequested(fixture("page-tree.pdf")));
+
+    assert!(
+        state
+            .status_line()
+            .starts_with("page-tree.pdf · PDF 1.7 · 4 páginas · ")
+    );
 }
 
 #[test]

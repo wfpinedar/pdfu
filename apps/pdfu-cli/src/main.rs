@@ -26,6 +26,11 @@ enum Command {
         /// Archivo PDF.
         file: PathBuf,
     },
+    /// Lista las páginas con su tamaño visible y su rotación.
+    Pages {
+        /// Archivo PDF.
+        file: PathBuf,
+    },
     /// Vuelca el trailer y los objetos en sintaxis PDF (para depurar).
     Objects {
         /// Archivo PDF.
@@ -75,18 +80,86 @@ fn is_broken_pipe(error: &anyhow::Error) -> bool {
 fn run(cli: Cli, out: &mut impl Write) -> anyhow::Result<()> {
     match cli.command {
         Command::Info { file } => info(&file, out),
+        Command::Pages { file } => pages(&file, out),
         Command::Objects { file, number } => objects(&file, number, out),
         Command::Stream { file, number, raw } => stream(&file, number, raw, out),
     }
 }
 
 fn info(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
+    let document = open_document(path)?;
+    writeln!(out, "file:      {}", path.display())?;
+    writeln!(out, "version:   {}", document.version())?;
+    writeln!(out, "size:      {} bytes", document.byte_len())?;
+    writeln!(out, "pages:     {}", document.page_count())?;
+    if let Some(page) = document.page(0) {
+        writeln!(out, "page size: {}", describe_size(page.size()))?;
+    }
+    let encrypted = if document.is_encrypted() { "yes" } else { "no" };
+    writeln!(out, "encrypted: {encrypted}")?;
+    Ok(())
+}
+
+fn pages(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
+    let document = open_document(path)?;
+    writeln!(out, "page  object    rotate  size (pt)")?;
+    for (number, page) in (1..).zip(document.pages()) {
+        let object = page
+            .id()
+            .map_or_else(|| "direct".to_owned(), |id| format!("{id} R"));
+        writeln!(
+            out,
+            "{number:>4}  {object:<8}  {:>5}°  {}",
+            page.rotation().degrees(),
+            describe_size(page.size())
+        )?;
+    }
+    Ok(())
+}
+
+fn open_document(path: &Path) -> anyhow::Result<Document> {
     let document =
         Document::open(path).with_context(|| format!("cannot open {}", path.display()))?;
-    writeln!(out, "file:    {}", path.display())?;
-    writeln!(out, "version: {}", document.version())?;
-    writeln!(out, "size:    {} bytes", document.byte_len())?;
-    Ok(())
+    if document.file().is_recovered() {
+        eprintln!("note: damaged cross-reference table, rebuilt by scanning the file");
+    }
+    if document.pages_recovered() {
+        eprintln!("note: damaged page tree, pages found by scanning the file");
+    }
+    Ok(document)
+}
+
+/// `612 x 792 (Letter)`: ancho y alto en puntos, con el nombre del formato
+/// si es uno habitual.
+fn describe_size((width, height): (f64, f64)) -> String {
+    let size = format!("{} x {}", points(width), points(height));
+    match paper_name(width, height) {
+        Some(name) => format!("{size} ({name})"),
+        None => size,
+    }
+}
+
+/// Puntos con hasta dos decimales, sin ceros sobrantes.
+fn points(value: f64) -> String {
+    let text = format!("{value:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// Formato de papel habitual (en vertical o apaisado), con 1,5 pt de margen.
+fn paper_name(width: f64, height: f64) -> Option<&'static str> {
+    const PAPERS: [(&str, f64, f64); 6] = [
+        ("A3", 841.89, 1190.55),
+        ("A4", 595.28, 841.89),
+        ("A5", 419.53, 595.28),
+        ("Letter", 612.0, 792.0),
+        ("Legal", 612.0, 1008.0),
+        ("Tabloid", 792.0, 1224.0),
+    ];
+    let (short, long) = (width.min(height), width.max(height));
+    PAPERS
+        .iter()
+        .find(|(_, w, h)| (short - w).abs() <= 1.5 && (long - h).abs() <= 1.5)
+        .map(|&(name, ..)| name)
 }
 
 fn open_file(path: &Path) -> anyhow::Result<File> {

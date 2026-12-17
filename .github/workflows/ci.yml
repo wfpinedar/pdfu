@@ -71,7 +71,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Ejecutar los benchmarks (modo rápido)
         run: |
-          cargo bench -p pdfu-syntax --bench syntax --locked -- --quick | tee bench.txt
+          cargo bench -p pdfu-syntax -p pdfu-document --bench syntax --bench document --locked -- --quick | tee bench.txt
           {
             echo '## Benchmarks (`--quick`)'
             echo '```'
@@ -134,12 +134,14 @@ jobs:
           # defecto (incompatible con ASan). Forzamos el target real del host.
           host=$(rustc -vV | sed -n 's/^host: //p')
           seconds=${{ github.event_name == 'schedule' && 900 || 60 }}
-          # Corpus semilla: los fixtures y los PDFs pequeños del corpus
-          # externo, archivos reales (y rotos) desde los que mutar.
-          mkdir -p corpus/parse_file
-          cp ../tests/fixtures/*.pdf corpus/parse_file/
-          find ../corpus -name '*.pdf' -not -path '*/.git/*' -size -64k \
-            -exec cp -t corpus/parse_file/ {} +
+          # Corpus semilla de los targets que abren archivos: los fixtures y
+          # los PDFs pequeños del corpus externo, reales (y rotos).
+          for target in parse_file open_document; do
+            mkdir -p "corpus/$target"
+            cp ../tests/fixtures/*.pdf "corpus/$target/"
+            find ../corpus -name '*.pdf' -not -path '*/.git/*' -size -64k \
+              -exec cp -t "corpus/$target/" {} +
+          done
           for target in $(cargo fuzz list); do
             cargo fuzz run --target "$host" "$target" -- -max_total_time="$seconds"
           done

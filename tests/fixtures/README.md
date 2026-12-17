@@ -28,6 +28,10 @@ válidos): los versionados en git son la referencia.
 | `shifted-offsets.pdf` | Xref legible con todos los offsets desplazados 18 bytes (línea insertada tras la cabecera): cada objeto se busca escaneando |
 | `broken-objstm.pdf` | PDF 1.5 con el catálogo dentro de un object stream, `startxref` fuera del archivo y un xref stream sin `/Root` (solo `/Info`) |
 | `missing-objstm.pdf` | PDF 1.5 cuyo xref stream declara el objeto 5 comprimido en un object stream (9) que no existe; el objeto está escrito suelto y se encuentra escaneando |
+| `bad-root-entry.pdf` | `minimal.pdf` con la entrada del catálogo en generación 7: la xref se lee, pero `/Root` no lleva a un catálogo y se reconstruye |
+| `page-tree.pdf` | Árbol de páginas en dos niveles (páginas 3, 6, 7 y 5) con herencia y sustitución de `MediaBox` (con un elemento indirecto), `CropBox`, `Rotate` (también `-90`) y `Resources`; `CropBox` mayor que el `MediaBox`, esquinas al revés y `/UserUnit 2` |
+| `broken-page-tree.pdf` | Árbol roto: hijo repetido, ciclo hacia la raíz, referencia a un objeto inexistente, página directa en `/Kids`, nodos sin `/Type`, `/Rotate 45`, `MediaBox` inválido o sin área y `/Count` incorrecto. Quedan 4 páginas |
+| `no-page-tree.pdf` | `/Pages` apunta a un objeto inexistente: las páginas se buscan por `/Type /Page` y heredan por `/Parent` (una es su propio padre) |
 | `lzw-libtiff.bin` | Datos LZW producidos por libtiff (no es un PDF). Lo genera [`lzw_libtiff.py`](lzw_libtiff.py), que necesita Pillow |
 
 Para añadir un caso: amplía `generate.py`, regenera, documéntalo aquí y
