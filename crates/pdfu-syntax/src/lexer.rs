@@ -171,6 +171,16 @@ impl<'a> Lexer<'a> {
         token
     }
 
+    /// Salta la secuencia de caracteres regulares que empieza en `pos` (al
+    /// menos un byte): recoloca el lexer tras un número mal formado.
+    pub(crate) fn skip_run_at(&mut self, pos: usize) {
+        self.set_position(pos);
+        self.regular_run();
+        if self.pos == pos {
+            self.set_position(pos + 1);
+        }
+    }
+
     fn regular_run(&mut self) -> &'a [u8] {
         let start = self.pos;
         while self.data.get(self.pos).is_some_and(|&b| is_regular(b)) {
@@ -182,9 +192,9 @@ impl<'a> Lexer<'a> {
     /// Enteros `[+-]?\d+` y reales `[+-]?\d*\.\d*` (§7.3.3). Un entero que
     /// no cabe en `i64` se lee como real.
     ///
-    /// Tolerancia: un número pegado a letras (`58endobj`, `0cm`) termina donde
-    /// empiezan las letras, que quedan para el siguiente token, como hacen
-    /// los lectores habituales.
+    /// Tolerancia: un número pegado a otros caracteres (`58endobj`, `0cm`,
+    /// `297.6;`) termina donde acaban los dígitos; el resto queda para el
+    /// siguiente token, como en pdf.js.
     fn number(&mut self) -> Result<Token<'a>, SyntaxError> {
         let start = self.pos;
         let mut run = self.regular_run();
@@ -195,7 +205,7 @@ impl<'a> Lexer<'a> {
                 !(b.is_ascii_digit() || b == b'.' || (i == 0 && b"+-".contains(&b)))
             })
             .unwrap_or(run.len());
-        if numeric < run.len() && run[numeric].is_ascii_alphabetic() {
+        if numeric > 0 && numeric < run.len() {
             run = &run[..numeric];
             self.pos = start + numeric;
         }
@@ -325,7 +335,8 @@ impl<'a> Lexer<'a> {
     }
 
     /// `<…>`: dígitos hexadecimales con espacios intercalados; un número impar
-    /// de dígitos se completa con `0` (§7.3.4.3).
+    /// de dígitos se completa con `0` (§7.3.4.3). Los caracteres que no son
+    /// dígitos se ignoran, como en pdf.js.
     fn hex_string(&mut self) -> Result<Token<'a>, SyntaxError> {
         let start = self.pos;
         self.pos += 1; // '<'
@@ -343,14 +354,14 @@ impl<'a> Lexer<'a> {
                 }
                 return Ok(Token::HexString(out));
             }
-            if is_whitespace(byte) {
-                continue;
-            }
             let Some(value) = hex_value(byte) else {
-                return Err(SyntaxError::new(
-                    SyntaxErrorKind::InvalidHexString,
-                    self.pos - 1,
-                ));
+                if !is_whitespace(byte) {
+                    tracing::debug!(
+                        offset = self.pos - 1,
+                        "invalid character in hex string skipped"
+                    );
+                }
+                continue;
             };
             match pending.take() {
                 Some(high) => out.push(high << 4 | value),
@@ -441,6 +452,19 @@ mod tests {
                 "{input:?}"
             );
         }
+    }
+
+    #[test]
+    fn number_glued_to_symbols_ends_where_digits_end() {
+        assert_eq!(
+            tokens(b"297.6378; 85.0\xdf94"),
+            [
+                Token::Real(297.6378),
+                Token::Keyword(b";"),
+                Token::Real(85.0),
+                Token::Keyword(b"\xdf94"),
+            ]
+        );
     }
 
     #[test]
@@ -546,10 +570,9 @@ mod tests {
     }
 
     #[test]
-    fn invalid_hex_digit_points_to_it() {
-        let invalid = error(b"<4E6G>");
-        assert_eq!(invalid.kind(), &SyntaxErrorKind::InvalidHexString);
-        assert_eq!(invalid.offset(), 4);
+    fn invalid_hex_digits_are_ignored() {
+        assert_eq!(single(b"<4E6G>"), Token::HexString(vec![0x4E, 0x60]));
+        assert_eq!(single(b"<4?E>"), Token::HexString(vec![0x4E]));
     }
 
     #[test]

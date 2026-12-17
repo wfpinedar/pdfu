@@ -219,14 +219,15 @@ fn entry_outside_the_file_reads_as_null_if_undefined() {
 fn broken_object_at_its_offset_is_still_an_error() {
     // El objeto 2 existe donde dice la xref, pero está mal formado: eso no
     // se disimula como `null`.
-    let pdf = with_offsets(b"1 0 obj 42 endobj\n2 0 obj << /A ) >> endobj\n", |start| {
-        vec![start, start + 18]
-    });
+    let pdf = with_offsets(
+        b"1 0 obj 42 endobj\n2 0 obj << /A (abc >> endobj\n",
+        |start| vec![start, start + 18],
+    );
     let file = File::parse(pdf).unwrap();
     assert_eq!(*file.get(id(1)).unwrap(), Object::Integer(42));
     assert_eq!(
         file.get(id(2)).unwrap_err().kind(),
-        &SyntaxErrorKind::UnexpectedByte(b')')
+        &SyntaxErrorKind::UnterminatedString
     );
 }
 

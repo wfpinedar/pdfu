@@ -69,18 +69,27 @@ proptest! {
         let _ = Parser::new(&input).parse_indirect_object();
     }
 
-    /// Bytes con "pinta" de PDF (tokens reales mezclados) tampoco provocan pánicos.
+    /// Bytes con "pinta" de PDF (tokens reales mezclados, también los que el
+    /// parser tolera saltándolos) no provocan pánicos ni bucles, y el parser
+    /// nunca queda más allá del final.
     #[test]
     fn parser_survives_pdf_like_noise(
         parts in vec(prop_oneof![
             Just("<<"), Just(">>"), Just("["), Just("]"), Just("("), Just(")"),
             Just("/Length"), Just("stream\n"), Just("endstream"), Just("obj"), Just("endobj"),
             Just(" 0 "), Just(" 1 "), Just("R"), Just("-"), Just("."), Just("%"), Just("\n"),
+            Just("MS"), Just("trailer"), Just("xref"), Just("<4G>"), Just("12;"), Just("true"),
         ], 0..64)
     ) {
         let input = parts.concat();
-        let _ = Parser::new(input.as_bytes()).parse_object();
-        let _ = Parser::new(input.as_bytes()).parse_indirect_object();
+        let mut parser = Parser::new(input.as_bytes());
+        if parser.parse_object().is_ok() {
+            prop_assert!(parser.position() <= input.len());
+        }
+        let mut parser = Parser::new(input.as_bytes());
+        if parser.parse_indirect_object().is_ok() {
+            prop_assert!(parser.position() <= input.len());
+        }
     }
 
     /// Abrir archivos arbitrarios con estructura mínima de PDF no provoca pánicos.

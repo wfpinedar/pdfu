@@ -61,9 +61,6 @@ pub enum SyntaxErrorKind {
     /// String literal `(…)` o hexadecimal `<…>` sin cerrar.
     #[error("unterminated string")]
     UnterminatedString,
-    /// Carácter no hexadecimal dentro de `<…>`.
-    #[error("invalid character in hex string")]
-    InvalidHexString,
 
     // --- Parser ---
     /// La entrada terminó en mitad de un objeto.

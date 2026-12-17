@@ -683,6 +683,14 @@ def main():
     w.xref(b"/Size 6 /Root 1 0 R")
     w.save("bad-root-entry.pdf")
 
+    # Xref legible que da por libre el árbol de páginas (2), aunque está
+    # escrito en el archivo: el catálogo existe pero no lleva a sus páginas.
+    w = Writer()
+    one_page(w)
+    del w.pending[2]
+    w.xref(b"/Size 6 /Root 1 0 R", free=(2,))
+    w.save("missing-pages-entry.pdf")
+
     # --- Árbol de páginas (M2; ver README.md) ---
 
     # Herencia en dos niveles: 4 páginas (3, 6, 7, 5) bajo la raíz 2 y el
@@ -735,6 +743,18 @@ def main():
     w.obj(5, b"<< /Type /Page /Parent 5 0 R >>")
     w.xref(b"/Size 6 /Root 1 0 R")
     w.save("no-page-tree.pdf")
+
+    # /Kids que apunta a un solo nodo en lugar de a un array: un nodo
+    # intermedio (2 -> 3) y una hoja (5 -> 6), como poppler-937-0-fuzzed.
+    w = Writer()
+    w.obj(1, b"<< /Type /Catalog /Pages 2 0 R >>")
+    w.obj(2, b"<< /Type /Pages /Kids 3 0 R /Count 2 /MediaBox [0 0 595 842] >>")
+    w.obj(3, b"<< /Type /Pages /Parent 2 0 R /Kids [4 0 R 5 0 R] /Count 2 >>")
+    w.obj(4, b"<< /Type /Page /Parent 3 0 R >>")
+    w.obj(5, b"<< /Type /Pages /Parent 3 0 R /Kids 6 0 R /Count 1 /Rotate 90 >>")
+    w.obj(6, b"<< /Type /Page /Parent 5 0 R >>")
+    w.xref(b"/Size 7 /Root 1 0 R")
+    w.save("single-kid-page-tree.pdf")
 
     # --- Cifrado (M2; ver README.md) ---
 

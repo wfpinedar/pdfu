@@ -55,6 +55,9 @@ el proyecto sigue [SemVer](https://semver.org/lang/es/).
 - `pdfu outline` y `pdfu dests` (texto y `--json`); `pdfu info` cuenta marcadores y destinos con nombre, y `pdfu info --json` incluye el árbol de marcadores.
 - El recorrido del corpus cuenta marcadores, destinos con nombre y destinos rotos; el fuzz target `open_document` comprueba que todo destino lleva a una página existente.
 - Fixtures `outline.pdf` y `broken-outline.pdf`.
+- M2 (entrega 5): parser de objetos tolerante, como pdf.js y poppler. Dentro de diccionarios y arrays se saltan los bytes y tokens que no forman un valor (`)` o `>` sueltos, palabras sueltas como la de `/Arial,Unicode MS`, la `R` de `26  R` sin generación, números mal formados); se descartan las claves que no son nombres y las claves sin un valor válido; un `>>` dentro de un array o una palabra clave estructural (`endobj`, `stream`, `xref`…) cierra lo que quede abierto. Un fin de archivo dentro de un objeto sigue siendo un error.
+- Comparación del número de páginas de todo el corpus con `pdfinfo` (criterio de salida de M2; ver `docs/rendimiento.md`).
+- Fixtures `missing-pages-entry.pdf` y `single-kid-page-tree.pdf`.
 
 ### Cambiado
 - `Effect::LoadDocument` de `pdfu-app` lleva la contraseña: `{ path, password }`; `load_document` la recibe.
@@ -65,7 +68,14 @@ el proyecto sigue [SemVer](https://semver.org/lang/es/).
 - Un objeto que la xref da por usado pero que no está definido en ninguna parte del archivo (su offset apunta a otro objeto o fuera del archivo) se lee como `null` (§7.3.10), como en los lectores habituales, en vez de dar `ObjectMismatch`.
 - Los números pegados a letras ya no son `InvalidNumber`: el número termina donde empiezan las letras.
 - `SyntaxErrorKind::UnsupportedXrefStream` desaparece; nuevo `InvalidObjectStream`.
+- Los números terminan donde acaban sus cifras aunque los siga cualquier otro carácter (`297.6;`), no solo una letra.
+- Los dígitos hexadecimales inválidos de un string `<…>` se ignoran, como en pdf.js; `SyntaxErrorKind::InvalidHexString` desaparece.
+- Un objeto indirecto vacío (`1 0 obj endobj`) se lee como `null`, no como un error.
+- Los diccionarios y arrays con tokens inválidos se leen sin ellos en vez de dar `UnexpectedToken`.
+- `File::parse` reconstruye la xref también cuando el `/Pages` del catálogo no lleva a un diccionario (objeto ausente de la xref), y se queda con la reconstrucción si encuentra un catálogo.
+- Un `/Kids` que apunta a un solo nodo del árbol de páginas, en lugar de a un array, se lee como un array de un elemento, como en poppler.
 
 ### Corregido
+- `scripts/corpus.sh fetch` en Git Bash (Windows): desactiva `core.autocrlf` en las copias del corpus (la conversión de finales de línea alteraba algún PDF y cambiaba los resultados frente a Linux) y evita que MSYS convierta el patrón `/test/test_manifest.json` en una ruta de Windows (no se descargaban las contraseñas de pdf.js).
 - La búsqueda de `endstream` en streams con `/Length` incorrecto era cuadrática con muchos streams sin `endstream`; ahora usa un índice de posiciones calculado una vez (lineal).
 - CI: el job de fuzzing compilaba para `x86_64-unknown-linux-musl` (target por defecto del `cargo-fuzz` precompilado), incompatible con AddressSanitizer. Ahora usa el target del host y guarda como artefacto las entradas que provoquen fallos.

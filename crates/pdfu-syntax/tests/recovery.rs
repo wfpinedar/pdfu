@@ -102,6 +102,16 @@ fn readable_xref_whose_root_is_not_a_catalog_is_rebuilt() {
 }
 
 #[test]
+fn readable_xref_without_the_page_tree_is_rebuilt() {
+    // PDFBOX-3148-2-fuzzed y unreadablemetadata (py-pdf) en el corpus.
+    let file = open("missing-pages-entry.pdf");
+
+    assert!(file.is_recovered());
+    assert_catalog(&file);
+    assert_eq!(content(&file), CONTENT);
+}
+
+#[test]
 fn compressed_entry_without_its_object_stream_is_found_by_scanning() {
     let file = open("missing-objstm.pdf");
 

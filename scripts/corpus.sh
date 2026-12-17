@@ -39,7 +39,8 @@ fetch() {
     local patterns
     read -ra patterns <<< "$paths"
     if [[ -d "$dir/.git" ]] && [[ "$(git -C "$dir" rev-parse HEAD)" == "$commit" ]] \
-      && [[ "$(git -C "$dir" sparse-checkout list)" == "$(printf '%s\n' "${patterns[@]}")" ]]; then
+      && [[ "$(git -C "$dir" sparse-checkout list)" == "$(printf '%s\n' "${patterns[@]}")" ]] \
+      && [[ "$(git -C "$dir" config core.autocrlf)" == false ]]; then
       echo "$name: ya está en $commit"
       continue
     fi
@@ -47,7 +48,11 @@ fetch() {
     rm -rf "$dir"
     git init -q "$dir"
     git -C "$dir" remote add origin "$url"
-    git -C "$dir" sparse-checkout set --no-cone "${patterns[@]}"
+    # Los PDFs se comparan byte a byte: sin conversión de finales de línea
+    # (con core.autocrlf=true, Git para Windows mete \r y rompe los offsets).
+    git -C "$dir" config core.autocrlf false
+    # En Git Bash (Windows), MSYS convertiría `/test/...` en una ruta de Windows.
+    MSYS_NO_PATHCONV=1 git -C "$dir" sparse-checkout set --no-cone "${patterns[@]}"
     git -C "$dir" fetch -q --depth 1 --filter=blob:none origin "$commit"
     git -C "$dir" checkout -q FETCH_HEAD
   done

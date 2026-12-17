@@ -209,6 +209,54 @@ Contraste con poppler:
 - **Destinos con nombre** (`pdfinfo -dests`): 2763 de 2763 iguales en
   nombre y página.
 
+### Resultados de M2, entrega 5
+
+Con el parser tolerante y la reconstrucción de la xref cuando el catálogo no
+lleva a su árbol de páginas (mismos resultados en Linux y Windows):
+
+| Resultado | Archivos |
+|---|---|
+| **Abiertos** | **1172 (99,91 %)** |
+| · sin ningún error en objetos ni streams | 1157 (98,64 %) |
+| · con la xref reconstruida | 37 |
+| · con algún objeto o stream ilegible | 14 |
+| Fatales | 1 (`REDHAT-1531897-0`: xref stream con `/W` absurdo y sin catálogo; irrecuperable) |
+| Pánicos | 0 |
+
+| Resultado | Documentos |
+|---|---|
+| Con páginas | 1169 (2316 páginas) |
+| · árbol recuperado buscando `/Type /Page` | 4 |
+| Sin páginas | 2 (`Brotli-Prototype-FileA`: todo en object streams Brotli; `poppler-85140-0`: árbol destruido) |
+
+Se abren 2 de los 3 fatales de M1: `bug1020226` (catálogo sin `>>`) y
+`poppler-742-0-fuzzed` (diccionarios mutilados). Además, `issue22011` da 57
+páginas en vez de 56 (una tenía un `)` suelto) y `issue19484_1` e
+`issue19484_2` pasan de 27 y 26 objetos ilegibles a 9 y 8, porque su xref no
+llevaba al árbol de páginas y ahora se reconstruye. El objeto ilegible nuevo
+es de `unreadablemetadata`, que ahora se lee entero: un stream sin
+`endstream`, que poppler también señala. Los metadatos, que antes se
+contrastaron en 1146 archivos, ahora coinciden en 2196 de 2203 campos de 1147.
+La única diferencia nueva es el título UTF-16 de `poppler-742-0-fuzzed`, que
+acaba en un byte suelto: pdfu pone `�` y poppler lo descarta.
+
+**Número de páginas frente a `pdfinfo`** (criterio de salida de M2): de los
+1148 archivos que abren los dos (con las contraseñas de pdf.js), 1146 dan el
+mismo número de páginas. Las 2 diferencias son a favor de pdfu:
+
+| Archivo | pdfu | poppler | Motivo |
+|---|---|---|---|
+| `Pages-tree-refs` | 1 | 2 | Una sola página real y un ciclo de nodos vacíos (3 → 4 → 5 → 3): poppler da el `/Count 2` de la raíz, pero no puede cargar la segunda («Loop in Pages tree») |
+| `unreadablemetadata` (py-pdf) | 3 | 4 | Falta el objeto `/Pages`: pdfu encuentra las 3 páginas del archivo; poppler da 4 pero no puede cargar ninguna («Top-level pages object is wrong type») |
+
+Además, 14 archivos solo los abre pdfu (12 con páginas). Solo
+`PDFBOX-4352-0` lo abre solo poppler: su `/Encrypt` está destruido por un
+fuzzer y poppler lo ignora. En `bug1782186`, poppler tampoco descifra
+(revisión 4 sin `/V`) pero da la misma página que pdfu con la contraseña.
+Antes de esta entrega diferían también `PDFBOX-3148-2-fuzzed` (el `/Pages`
+no está en la xref) y `poppler-937-0-fuzzed` (`/Kids` apunta a una sola
+página en lugar de a un array); ahora coinciden.
+
 ## Fuzzing
 
 ```sh
@@ -247,3 +295,17 @@ tras los cambios en `File::parse`, sin ningún fallo.
 destinos o metadatos) y `parse_file` 1 min, sin fallos en pdfu. La primera
 pasada encontró un error en el propio fuzz target: comprobaba la profundidad
 máxima también en la lista vacía de hijos del último nivel.
+
+### Resultados de M2, entrega 5
+
+Tras el parser tolerante, con 935 semillas (fixtures y PDFs del corpus de
+menos de 64 KiB), sin ningún fallo:
+
+| Target | Tiempo | Ejecuciones |
+|---|---|---|
+| `parse_object` | 5 min | 1,4 M |
+| `parse_file` | 5 min | 40 000 |
+| `open_document` | 3 min | 32 800 |
+
+libFuzzer marcó algunas entradas como lentas; ejecutadas solas tardan de 1
+a 25 ms (con AddressSanitizer), sin indicios de coste cuadrático.

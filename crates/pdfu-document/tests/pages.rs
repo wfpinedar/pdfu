@@ -126,6 +126,20 @@ fn broken_tree_keeps_every_readable_page() {
 }
 
 #[test]
+fn kids_pointing_to_a_single_node() {
+    let document = open("single-kid-page-tree.pdf");
+
+    assert!(!document.pages_recovered());
+    assert_eq!(ids(&document), [Some(id(4)), Some(id(6))]);
+    let pages = document.pages();
+    assert_eq!(pages[0].media_box(), A4);
+    assert_eq!(pages[0].rotation(), Rotation::Deg0);
+    // La hoja hereda a través del /Kids que no es un array.
+    assert_eq!(pages[1].media_box(), A4);
+    assert_eq!(pages[1].rotation(), Rotation::Deg90);
+}
+
+#[test]
 fn unusable_tree_falls_back_to_page_objects() {
     let document = open("no-page-tree.pdf");
 

@@ -1,4 +1,21 @@
 //! Parser de objetos (ISO 32000-2, §7.3) sobre el [`Lexer`].
+//!
+//! Dentro de arrays y diccionarios el parser es tolerante, como pdf.js y
+//! poppler, porque los archivos reales traen basura que no debe impedir leer
+//! el resto del objeto:
+//!
+//! - Se saltan los bytes que no pueden empezar un token (`)` o `>`
+//!   sueltos), los números mal formados, las palabras clave que no son un
+//!   valor (`/Arial,Unicode MS` deja un `MS` suelto; `26  R` sin generación,
+//!   un `R`) y, en el lugar de una clave, cualquier objeto que no sea un
+//!   nombre.
+//! - Una clave sin valor válido se descarta.
+//! - Un `>>` dentro de un array, o una palabra clave que solo aparece fuera
+//!   de los objetos (`obj`, `endobj`, `stream`…), cierra los contenedores
+//!   abiertos: les faltaba el `]` o el `>>`.
+//!
+//! El final de la entrada en mitad de un objeto sigue siendo un error: un
+//! objeto truncado no se completa.
 
 use crate::error::{SyntaxError, SyntaxErrorKind};
 use crate::lexer::{Lexer, Token};
@@ -7,6 +24,27 @@ use crate::object::{Dictionary, Name, Object, ObjectId, PdfString, Stream};
 /// Profundidad máxima de arrays y diccionarios anidados. Evita desbordar la
 /// pila con archivos maliciosos (`[[[[…`).
 pub const MAX_NESTING: usize = 256;
+
+/// Palabras clave que nunca aparecen dentro de un objeto: si una aparece en
+/// un array o un diccionario, es que no se cerró.
+const STRUCTURAL_KEYWORDS: [&[u8]; 7] = [
+    b"obj",
+    b"endobj",
+    b"stream",
+    b"endstream",
+    b"xref",
+    b"trailer",
+    b"startxref",
+];
+
+fn is_structural(token: &Token<'_>) -> bool {
+    matches!(token, Token::Keyword(keyword) if STRUCTURAL_KEYWORDS.contains(keyword))
+}
+
+/// Palabras clave que son un valor (§7.3.2 y §7.3.9).
+fn is_value_keyword(keyword: &[u8]) -> bool {
+    matches!(keyword, b"true" | b"false" | b"null")
+}
 
 /// Función que resuelve un `/Length` indirecto (`/Length 8 0 R`) a su valor.
 pub type LengthResolver<'r> = dyn FnMut(ObjectId) -> Option<usize> + 'r;
@@ -86,7 +124,8 @@ impl<'a, 'r> Parser<'a, 'r> {
 
     /// Lee un objeto indirecto `n g obj … endobj`.
     ///
-    /// Un `endobj` ausente se tolera (es un error frecuente en PDFs reales).
+    /// Un `endobj` ausente se tolera (es un error frecuente en PDFs reales),
+    /// y un objeto vacío (`1 0 obj endobj`) vale `null`.
     ///
     /// # Errors
     ///
@@ -103,6 +142,11 @@ impl<'a, 'r> Parser<'a, 'r> {
             )
         })?;
 
+        if let Ok(Some((_, Token::Keyword(b"endobj")))) = self.lexer.peek_token() {
+            let _ = self.lexer.next_token();
+            tracing::debug!(object = %id, "empty object, read as null");
+            return Ok((id, Object::Null));
+        }
         let object = self.parse_object()?;
 
         if let Ok(Some((_, Token::Keyword(b"endobj")))) = self.lexer.peek_token() {
@@ -178,35 +222,100 @@ impl<'a, 'r> Parser<'a, 'r> {
         Object::Integer(number)
     }
 
+    /// Siguiente token dentro de un array o un diccionario, saltando los
+    /// bytes que no pueden empezar un token y los números mal formados.
+    fn container_token(&mut self) -> Result<(usize, Token<'a>), SyntaxError> {
+        loop {
+            match self.lexer.next_token() {
+                Ok(Some(found)) => return Ok(found),
+                Ok(None) => {
+                    let end = self.lexer.data().len();
+                    return Err(SyntaxError::new(SyntaxErrorKind::UnexpectedEof, end));
+                }
+                Err(error) => match error.kind() {
+                    SyntaxErrorKind::UnexpectedByte(_) => {
+                        tracing::debug!(%error, "stray byte skipped");
+                        self.lexer.set_position(error.offset() + 1);
+                    }
+                    SyntaxErrorKind::InvalidNumber => {
+                        tracing::debug!(%error, "malformed number skipped");
+                        self.lexer.skip_run_at(error.offset());
+                    }
+                    _ => return Err(error),
+                },
+            }
+        }
+    }
+
     fn array(&mut self, depth: usize) -> Result<Object, SyntaxError> {
         let mut items = Vec::new();
         loop {
-            let (start, token) = self.expect_token()?;
-            if token == Token::ArrayEnd {
-                return Ok(Object::Array(items));
+            let (start, token) = self.container_token()?;
+            match token {
+                Token::ArrayEnd => break,
+                // Le faltaba el `]`: el token queda para quien lo contiene.
+                Token::DictEnd => {
+                    tracing::debug!(offset = start, "array closed by `>>`");
+                    self.lexer.set_position(start);
+                    break;
+                }
+                ref token if is_structural(token) => {
+                    tracing::debug!(offset = start, "unterminated array");
+                    self.lexer.set_position(start);
+                    break;
+                }
+                Token::Keyword(keyword) if !is_value_keyword(keyword) => {
+                    tracing::debug!(offset = start, "stray keyword in array skipped");
+                }
+                token => items.push(self.object_from(start, token, depth + 1)?),
             }
-            items.push(self.object_from(start, token, depth + 1)?);
         }
+        Ok(Object::Array(items))
     }
 
     fn dictionary(&mut self, depth: usize) -> Result<Dictionary, SyntaxError> {
         let mut dict = Dictionary::new();
         loop {
-            let (start, token) = self.expect_token()?;
+            let (start, token) = self.container_token()?;
             match token {
                 Token::DictEnd => return Ok(dict),
                 Token::Name(key) => {
-                    let (value_start, value_token) = self.expect_token()?;
-                    let value = self.object_from(value_start, value_token, depth + 1)?;
-                    dict.insert(Name::new(key), value);
+                    let (value_start, value) = self.container_token()?;
+                    match value {
+                        Token::DictEnd => {
+                            tracing::debug!(offset = value_start, "key without value dropped");
+                            return Ok(dict);
+                        }
+                        ref value if is_structural(value) => {
+                            tracing::debug!(offset = value_start, "unterminated dictionary");
+                            self.lexer.set_position(value_start);
+                            return Ok(dict);
+                        }
+                        Token::Keyword(keyword) if !is_value_keyword(keyword) => {
+                            tracing::debug!(offset = value_start, "invalid value, key dropped");
+                        }
+                        Token::ArrayEnd => {
+                            tracing::debug!(offset = value_start, "invalid value, key dropped");
+                        }
+                        value => {
+                            let value = self.object_from(value_start, value, depth + 1)?;
+                            dict.insert(Name::new(key), value);
+                        }
+                    }
+                }
+                ref token if is_structural(token) => {
+                    tracing::debug!(offset = start, "unterminated dictionary");
+                    self.lexer.set_position(start);
+                    return Ok(dict);
+                }
+                // Un objeto en el lugar de una clave: se lee entero (para no
+                // confundir sus `>>` con los del diccionario) y se descarta.
+                Token::ArrayStart | Token::DictStart => {
+                    tracing::debug!(offset = start, "dictionary key is not a name, skipped");
+                    let _ = self.object_from(start, token, depth + 1)?;
                 }
                 _ => {
-                    return Err(SyntaxError::new(
-                        SyntaxErrorKind::UnexpectedToken {
-                            expected: "name or `>>`",
-                        },
-                        start,
-                    ));
+                    tracing::debug!(offset = start, "dictionary key is not a name, skipped");
                 }
             }
         }
@@ -365,12 +474,11 @@ mod tests {
 
     #[test]
     fn negative_numbers_do_not_form_references() {
-        let error = parse_error(b"[-1 0 R]");
+        // El `R` suelto se salta.
         assert_eq!(
-            error.kind(),
-            &SyntaxErrorKind::UnexpectedToken { expected: "object" }
+            parse(b"[-1 0 R]"),
+            Object::Array(vec![Object::Integer(-1), Object::Integer(0)])
         );
-        assert_eq!(error.offset(), 6, "points at the stray R");
     }
 
     #[test]
@@ -403,20 +511,146 @@ mod tests {
         assert_eq!(unterminated.kind(), &SyntaxErrorKind::UnexpectedEof);
         assert_eq!(unterminated.offset(), 4);
 
-        let bad_key = parse_error(b"<< 1 2 >>");
-        assert_eq!(
-            bad_key.kind(),
-            &SyntaxErrorKind::UnexpectedToken {
-                expected: "name or `>>`"
-            }
-        );
-        assert_eq!(bad_key.offset(), 3);
+        let truncated = parse_error(b"<< /A 1 /B");
+        assert_eq!(truncated.kind(), &SyntaxErrorKind::UnexpectedEof);
+        assert_eq!(truncated.offset(), 10);
 
         assert_eq!(
             parse_error(b"]").kind(),
             &SyntaxErrorKind::UnexpectedToken { expected: "object" }
         );
         assert_eq!(parse_error(b"").kind(), &SyntaxErrorKind::UnexpectedEof);
+    }
+
+    fn dict(entries: &[(&str, Object)]) -> Object {
+        let mut dict = Dictionary::new();
+        for (key, value) in entries {
+            dict.insert(Name::from(*key), value.clone());
+        }
+        Object::Dictionary(dict)
+    }
+
+    fn reference(number: u32) -> Object {
+        Object::Reference(ObjectId::new(number, 0))
+    }
+
+    #[test]
+    fn name_with_a_space_leaves_a_stray_keyword() {
+        // issue11549 (pdf.js): `/Arial,Unicode MS`.
+        assert_eq!(
+            parse(b"<< /FontName /AASGAA+Arial,Unicode MS /ItalicAngle 0 >>"),
+            dict(&[
+                ("FontName", name("AASGAA+Arial,Unicode")),
+                ("ItalicAngle", Object::Integer(0)),
+            ])
+        );
+    }
+
+    #[test]
+    fn stray_closing_delimiters_are_skipped() {
+        // issue22011 (pdf.js): `/Contents 82 0 R ) >>`.
+        assert_eq!(
+            parse(b"<< /Contents 82 0 R ) >>"),
+            dict(&[("Contents", reference(82))])
+        );
+        assert_eq!(
+            parse(b"[1 > 2 ) ]"),
+            Object::Array(vec![Object::Integer(1), Object::Integer(2)])
+        );
+        // Fuera de un contenedor siguen siendo un error.
+        assert_eq!(
+            parse_error(b")").kind(),
+            &SyntaxErrorKind::UnexpectedByte(b')')
+        );
+    }
+
+    #[test]
+    fn reference_without_generation() {
+        // poppler-742 (fuzzed): `/OpenAction [26  R /FitH null]`.
+        assert_eq!(
+            parse(b"[26  R /FitH null]"),
+            Object::Array(vec![Object::Integer(26), name("FitH"), Object::Null])
+        );
+    }
+
+    #[test]
+    fn garbage_from_a_fuzzer() {
+        // poppler-937 (fuzzed): `]` sin abrir y números pegados a símbolos.
+        assert_eq!(
+            parse(b"<</Type /Pages\n/Kids \x003 0 R]\n/Count 1>>"),
+            dict(&[
+                ("Type", name("Pages")),
+                ("Kids", reference(3)),
+                ("Count", Object::Integer(1)),
+            ])
+        );
+        assert_eq!(
+            parse(b"[0.0000 85.0\xdf94 \xac.0000 1.2.3 7]"),
+            Object::Array(vec![
+                Object::Real(0.0),
+                Object::Real(85.0),
+                Object::Integer(7),
+            ])
+        );
+    }
+
+    #[test]
+    fn invalid_keys_and_values_are_dropped() {
+        assert_eq!(
+            parse(b"<< 1 2 (s) [/X] << /Y 3 >> /A 1 >>"),
+            dict(&[("A", Object::Integer(1))])
+        );
+        assert_eq!(
+            parse(b"<< /A foo /B ] /C 2 /D >>"),
+            dict(&[("C", Object::Integer(2))])
+        );
+    }
+
+    #[test]
+    fn missing_closing_delimiters() {
+        // `]` ausente: el `>>` cierra el array y el diccionario.
+        assert_eq!(
+            parse(b"<< /MediaBox [0 0 612 792 >>"),
+            dict(&[(
+                "MediaBox",
+                Object::Array(vec![
+                    Object::Integer(0),
+                    Object::Integer(0),
+                    Object::Integer(612),
+                    Object::Integer(792),
+                ])
+            )])
+        );
+        // `>>` ausente antes de `endobj` o del siguiente objeto (bug1020226).
+        let mut parser = Parser::new(b"<< /Pages 2 0 R 2 0 obj << /Resources >> endobj");
+        assert_eq!(
+            parser.parse_object().unwrap(),
+            dict(&[("Pages", reference(2))])
+        );
+        assert_eq!(
+            parser.lexer.next_token().unwrap(),
+            Some((20, Token::Keyword(b"obj")))
+        );
+        // `>>` ausente antes de `stream`: sigue siendo un stream.
+        let object = parse(b"<< /Length 2 stream\nAB\nendstream");
+        assert_eq!(
+            object.as_stream().unwrap().dict.get(b"Length"),
+            Some(&Object::Integer(2))
+        );
+    }
+
+    #[test]
+    fn empty_indirect_object_is_null() {
+        // bug1782186 (pdf.js): `1 0 obj % comentario\r\nendobj`.
+        let mut parser = Parser::new(b"1 0 obj % ---- Dummy ----\r\nendobj\r\n2 0 obj 5 endobj");
+        assert_eq!(
+            parser.parse_indirect_object().unwrap(),
+            (ObjectId::new(1, 0), Object::Null)
+        );
+        assert_eq!(
+            parser.parse_indirect_object().unwrap(),
+            (ObjectId::new(2, 0), Object::Integer(5))
+        );
     }
 
     #[test]

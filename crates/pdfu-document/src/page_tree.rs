@@ -91,17 +91,26 @@ fn walk(file: &File, root: Option<&Object>) -> Vec<Page> {
             pages.push(page(file, id, dict, &attributes));
             continue;
         }
-        let kids = dict.get(b"Kids").and_then(|kids| file.resolve(kids).ok());
-        let Some(kids) = kids.as_deref().and_then(Object::as_array) else {
-            tracing::warn!(?id, "page tree node without a valid /Kids array");
+        let Some(kids) = dict.get(b"Kids") else {
+            tracing::warn!(?id, "page tree node without /Kids");
             continue;
         };
-        // En orden inverso: la pila devuelve primero el primer hijo.
-        stack.extend(
-            kids.iter()
-                .rev()
-                .map(|kid| (kid.clone(), attributes.clone())),
-        );
+        match file.resolve(kids).ok().as_deref() {
+            // En orden inverso: la pila devuelve primero el primer hijo.
+            Some(Object::Array(items)) => stack.extend(
+                items
+                    .iter()
+                    .rev()
+                    .map(|kid| (kid.clone(), attributes.clone())),
+            ),
+            // Como poppler: un /Kids que lleva a un solo nodo es ese nodo.
+            // Se apila el original (la referencia) para detectar ciclos.
+            Some(Object::Dictionary(_)) => {
+                tracing::warn!(?id, "page tree /Kids is a single node instead of an array");
+                stack.push((kids.clone(), attributes));
+            }
+            _ => tracing::warn!(?id, "page tree node without a valid /Kids array"),
+        }
     }
 
     if let Some(Some(count)) = declared_count

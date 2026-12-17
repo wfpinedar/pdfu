@@ -56,9 +56,9 @@ impl File {
     /// Abre un PDF a partir de sus bytes.
     ///
     /// Si `startxref` o la xref no se pueden leer, o `/Root` no lleva a un
-    /// catálogo, la xref se reconstruye escaneando el archivo (ver
-    /// [`File::is_recovered`]). Si al reconstruir tampoco aparece un
-    /// catálogo, se conserva la xref leída.
+    /// catálogo con su árbol de páginas (`/Pages`), la xref se reconstruye
+    /// escaneando el archivo (ver [`File::is_recovered`]). Si al reconstruir
+    /// no aparece un catálogo, se conserva la xref leída.
     ///
     /// Un archivo sin cabecera `%PDF-x.y` válida se abre igualmente si tiene
     /// una xref legible o un catálogo localizable, como hacen los lectores
@@ -140,13 +140,14 @@ impl File {
                 file.install_security(password);
                 // Sin la contraseña no se puede comprobar el catálogo si está
                 // en un object stream: se confía en la xref.
-                if file.is_locked() || file.is_catalog(file.trailer.get(b"Root")) {
+                if file.is_locked() || file.has_page_tree() {
                     return Ok(file);
                 }
-                // Una xref que se lee pero no lleva al catálogo suele tener
-                // entradas corruptas (p. ej. tras una conversión de texto).
+                // Una xref que se lee pero no lleva al catálogo o a sus
+                // páginas suele tener entradas corruptas o incompletas (p. ej.
+                // tras una conversión de texto o una actualización mal hecha).
                 tracing::warn!(
-                    "/Root does not lead to a catalog, rebuilding the cross-reference table"
+                    "/Root does not lead to a catalog with pages, rebuilding the cross-reference table"
                 );
                 Ok(Self::reconstruct(Arc::clone(&file.data), header, password).unwrap_or(file))
             }
@@ -325,6 +326,24 @@ impl File {
         file.trailer
             .insert(Name::from("Size"), Object::Integer(i64::from(size) + 1));
         Some(file)
+    }
+
+    /// `/Root` lleva a un catálogo cuyo `/Pages` es un diccionario.
+    fn has_page_tree(&self) -> bool {
+        let Some(root) = self.trailer.get(b"Root") else {
+            return false;
+        };
+        if !self.is_catalog(Some(root)) {
+            return false;
+        }
+        self.resolve(root)
+            .ok()
+            .and_then(|catalog| {
+                let pages = catalog.as_dict()?.get(b"Pages")?.clone();
+                let pages = self.resolve(&pages).ok()?;
+                Some(pages.as_dict().is_some())
+            })
+            .unwrap_or(false)
     }
 
     /// `root` es un catálogo (`/Type /Catalog` o `/Pages`): normalmente una
