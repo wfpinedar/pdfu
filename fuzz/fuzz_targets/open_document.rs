@@ -1,9 +1,12 @@
 //! `cargo +nightly fuzz run open_document`
 //!
 //! Abre la entrada como documento (catálogo y árbol de páginas), consulta la
-//! geometría de cada página y lee los metadatos (Info y XMP).
+//! geometría de cada página y lee los metadatos (Info y XMP), los marcadores
+//! y los destinos con nombre.
 //! Invariantes: sin pánicos, sin bucles infinitos (ciclos en `/Kids` o
-//! `/Parent`) y tamaños de página finitos y no negativos.
+//! `/Parent`, en `/Next` o `/First`), tamaños de página finitos y no
+//! negativos, destinos que llevan a páginas que existen y marcadores con
+//! profundidad acotada.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -28,4 +31,21 @@ fuzz_target!(|data: &[u8]| {
         let text = date.to_string();
         assert_eq!(pdfu_document::PdfDate::parse_iso8601(&text), Some(date), "{text}");
     }
+    // Todo destino resuelto lleva a una página que existe.
+    let pages = document.page_count();
+    for (_, destination) in document.named_destinations().iter() {
+        assert!(destination.page < pages);
+    }
+    check_outline(document.outline(), 0, pages);
 });
+
+/// `items` está en el nivel `depth` (0 el primero).
+fn check_outline(items: &[pdfu_document::OutlineItem], depth: usize, pages: usize) {
+    assert!(items.is_empty() || depth < pdfu_document::MAX_OUTLINE_DEPTH);
+    for item in items {
+        if let Some(pdfu_document::Target::Destination(destination)) = &item.target {
+            assert!(destination.page < pages);
+        }
+        check_outline(&item.children, depth + 1, pages);
+    }
+}

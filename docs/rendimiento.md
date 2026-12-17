@@ -188,6 +188,27 @@ fechas hasta los segundos), 2185 coinciden. Las 10 diferencias:
 | `crypt_filters` | 1 | Título cifrado con un filtro de cifrado con nombre: pdfu lo descifra y poppler muestra bytes cifrados |
 | `issue9252` | 1 | Fecha `2017124`: poppler lee el día como 4; pdfu, como pdf.js, ignora la cifra suelta y deja el día 1 |
 
+### Resultados de M2, entrega 4
+
+| Navegación | Documentos |
+|---|---|
+| Con marcadores | 157 (453 marcadores) |
+| Con destinos con nombre | 22 (2763 destinos) |
+| Marcadores o destinos con nombre rotos | 0 |
+
+Contraste con poppler:
+
+- **Marcadores** (`pdftohtml -xml`, que da el árbol con la página de cada
+  destino): en los 154 archivos que tienen marcadores para alguno de los
+  dos, 402 de 404 coinciden en nivel, título y página. Diferencias:
+  `issue14267` tiene un carácter de control en un título, que poppler quita
+  y pdfu conserva (la CLI lo muestra escapado), y en `issue19474` pdfu da la
+  página de un `/Dest` con nombre en string, que pdftohtml no resuelve. Además, en 4
+  archivos solo pdfu da marcadores: 3 cifrados que prohíben copiar, con los
+  que pdftohtml se niega a trabajar, y `issue22370`, que poppler no abre.
+- **Destinos con nombre** (`pdfinfo -dests`): 2763 de 2763 iguales en
+  nombre y página.
+
 ## Fuzzing
 
 ```sh
@@ -197,8 +218,9 @@ cargo +nightly fuzz run parse_file -- -max_total_time=900
 
 Targets: `parse_header`, `parse_object`, `parse_file` (abre, carga todos los
 objetos y decodifica los streams con un límite de 16 MiB), `decode_filters` y
-`open_document` (catálogo, árbol de páginas, geometría y metadatos: tamaños
-siempre finitos y fechas que se escriben y releen igual).
+`open_document` (catálogo, árbol de páginas, geometría, metadatos y
+marcadores: tamaños siempre finitos, fechas que se escriben y releen igual y
+destinos que llevan a páginas existentes).
 En la CI corren 60 s por target en cada push y 15 minutos los lunes. Como
 semilla de `parse_file` y `open_document` se usan los fixtures y los PDFs de
 menos de 64 KiB del corpus externo.
@@ -218,3 +240,10 @@ En Linux (WSL, nightly), sin ningún fallo:
 
 `open_document` 5 min (77 000 ejecuciones, 922 semillas) y `parse_file` 2 min
 tras los cambios en `File::parse`, sin ningún fallo.
+
+### Resultados de M2, entrega 4
+
+`open_document` 5 min (48 700 ejecuciones, 304 semillas con marcadores,
+destinos o metadatos) y `parse_file` 1 min, sin fallos en pdfu. La primera
+pasada encontró un error en el propio fuzz target: comprobaba la profundidad
+máxima también en la lista vacía de hijos del último nivel.

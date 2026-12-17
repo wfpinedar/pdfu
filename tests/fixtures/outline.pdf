@@ -1,0 +1,104 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /PageMode /UseOutlines /Outlines 20 0 R /Names << /Dests 30 0 R >> /Dests 35 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 6 0 R 7 0 R 8 0 R] /Count 4 /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>
+endobj
+4 0 obj
+<< /Length 41 >>
+stream
+BT /F1 24 Tf 72 720 Td (Hola, pdfu) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+20 0 obj
+<< /Type /Outlines /First 21 0 R /Last 28 0 R /Count 6 >>
+endobj
+21 0 obj
+<< /Title <feff00430061007000ed00740075006c006f00200031> /Parent 20 0 R /Next 24 0 R /First 22 0 R /Last 23 0 R /Count 2 /Dest [3 0 R /Fit] /C [1 0 0] /F 2 >>
+endobj
+22 0 obj
+<< /Title (SecciÛn 1.1) /Parent 21 0 R /Next 23 0 R /Dest (sec11) >>
+endobj
+23 0 obj
+<< /Title (SecciÛn 1.2) /Parent 21 0 R /Prev 22 0 R /A << /S /GoTo /D /viejo >> >>
+endobj
+24 0 obj
+<< /Title (CapÌtulo 2) /Parent 20 0 R /Prev 21 0 R /Next 27 0 R /First 25 0 R /Last 26 0 R /Count -2 /F 1 /A << /S /GoTo /D [8 0 R /FitR 10 20 300 400] >> >>
+endobj
+25 0 obj
+<< /Title (Sitio web) /Parent 24 0 R /Next 26 0 R /A << /S /URI /URI (https://example.org/pdfu) >> >>
+endobj
+26 0 obj
+<< /Title (Otro documento) /Parent 24 0 R /Prev 25 0 R /A << /S /GoToR /F (anexo.pdf) /D [0 /Fit] /NewWindow true >> >>
+endobj
+27 0 obj
+<< /Title (Destino roto) /Parent 20 0 R /Prev 24 0 R /Next 28 0 R /Dest (no-existe) >>
+endobj
+28 0 obj
+<< /Title (Siguiente p·gina) /Parent 20 0 R /Prev 27 0 R /A << /S /Named /N /NextPage >> >>
+endobj
+30 0 obj
+<< /Kids [31 0 R 32 0 R] >>
+endobj
+31 0 obj
+<< /Limits [(cap2) (inicio)] /Names [(cap2) 33 0 R (inicio) [3 0 R /XYZ null null 0]] >>
+endobj
+32 0 obj
+<< /Limits [(sec11) (zz-roto)] /Names [(sec11) << /D [6 0 R /XYZ 72 700 0] >> (zz-roto) [99 0 R /Fit]] >>
+endobj
+33 0 obj
+[8 0 R /FitB]
+endobj
+35 0 obj
+<< /viejo [7 0 R /FitH 500] /inicio [6 0 R /Fit] >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000145 00000 n 
+0000000283 00000 n 
+0000000535 00000 n 
+0000000626 00000 n 
+0000000346 00000 n 
+0000000409 00000 n 
+0000000472 00000 n 
+20 9
+0000000696 00000 n 
+0000000770 00000 n 
+0000000945 00000 n 
+0000001030 00000 n 
+0000001129 00000 n 
+0000001303 00000 n 
+0000001421 00000 n 
+0000001557 00000 n 
+0000001660 00000 n 
+30 4
+0000001768 00000 n 
+0000001812 00000 n 
+0000001917 00000 n 
+0000002039 00000 n 
+35 1
+0000002069 00000 n 
+trailer
+<< /Size 36 /Root 1 0 R >>
+startxref
+2137
+%%EOF

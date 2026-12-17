@@ -50,6 +50,11 @@ el proyecto sigue [SemVer](https://semver.org/lang/es/).
 - La GUI muestra el título del documento en la línea de estado.
 - El recorrido del corpus cuenta diccionarios de información, XMP legibles e ilegibles, títulos y fechas ilegibles; el fuzz target `open_document` lee los metadatos.
 - Fixtures `metadata.pdf`, `xmp-metadata.pdf` y `broken-xmp.pdf`.
+- M2 (entrega 4): marcadores y destinos. `Document::outline` devuelve los `OutlineItem` (título, `Target`, plegado, color, negrita y cursiva, hijos), tolerando ciclos, enlaces rotos y más de `MAX_OUTLINE_DEPTH` niveles.
+- Destinos: `Destination` (página y `View`, los 8 encuadres de la norma) y `Target` para las acciones `GoTo`, `GoToR`, `URI`, `Launch`, `Named` y `JavaScript`. `Document::named_destinations` lee el árbol de nombres `/Names /Dests` y el diccionario `/Dests` de PDF 1.1; `Document::page_index` da el índice de la página de un objeto.
+- `pdfu outline` y `pdfu dests` (texto y `--json`); `pdfu info` cuenta marcadores y destinos con nombre, y `pdfu info --json` incluye el árbol de marcadores.
+- El recorrido del corpus cuenta marcadores, destinos con nombre y destinos rotos; el fuzz target `open_document` comprueba que todo destino lleva a una página existente.
+- Fixtures `outline.pdf` y `broken-outline.pdf`.
 
 ### Cambiado
 - `Effect::LoadDocument` de `pdfu-app` lleva la contraseña: `{ path, password }`; `load_document` la recibe.

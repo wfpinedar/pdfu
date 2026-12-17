@@ -27,7 +27,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use pdfu_document::{Document, DocumentInfo};
+use pdfu_document::{Document, DocumentInfo, OutlineItem, Target};
 use pdfu_syntax::{Encryption, EncryptionStatus, File, ObjectId, XrefEntry};
 
 /// Contraseñas por nombre de archivo.
@@ -44,7 +44,7 @@ enum Outcome {
         objects: usize,
         errors: BTreeMap<String, usize>,
         /// Resumen del documento, o el error del catálogo.
-        document: Result<DocumentSummary, String>,
+        document: Result<Box<DocumentSummary>, String>,
     },
     /// `File::parse` falló.
     Fatal(String),
@@ -71,6 +71,12 @@ struct DocumentSummary {
     xmp_error: Option<String>,
     /// Fechas del Info que no se pudieron leer: clave y texto.
     invalid_dates: Vec<(String, String)>,
+    /// Marcadores, contando todos los niveles.
+    outline_items: usize,
+    /// Marcadores cuyo destino no lleva a ninguna página.
+    broken_targets: usize,
+    named_destinations: usize,
+    invalid_named_destinations: usize,
 }
 
 impl DocumentSummary {
@@ -85,8 +91,26 @@ impl DocumentSummary {
             title: metadata.title().is_some(),
             xmp_error: metadata.xmp_error().map(str::to_owned),
             invalid_dates: info.invalid_dates.clone(),
+            outline_items: document
+                .outline()
+                .iter()
+                .map(|item| 1 + item.descendant_count())
+                .sum(),
+            broken_targets: broken_targets(document.outline()),
+            named_destinations: document.named_destinations().len(),
+            invalid_named_destinations: document.named_destinations().invalid_count(),
         }
     }
+}
+
+fn broken_targets(items: &[OutlineItem]) -> usize {
+    items
+        .iter()
+        .map(|item| {
+            usize::from(item.target == Some(Target::BrokenDestination))
+                + broken_targets(&item.children)
+        })
+        .sum()
 }
 
 #[derive(Debug)]
@@ -294,7 +318,7 @@ fn read_everything(bytes: Vec<u8>, password: Option<&str>) -> Outcome {
         .encryption()
         .map(|encryption| (encryption.clone(), password.is_some()));
     let document = Document::from_file(file)
-        .map(|document| DocumentSummary::new(&document))
+        .map(|document| Box::new(DocumentSummary::new(&document)))
         .map_err(|error| error_chain(&error));
     Outcome::Opened {
         recovered,
@@ -380,6 +404,13 @@ struct Tally<'r> {
     xmp_errors: Vec<(&'r Report, &'r str)>,
     /// Fechas ilegibles: archivo, clave y texto.
     invalid_dates: Vec<(&'r Report, &'r str, &'r str)>,
+    with_outline: usize,
+    outline_items: usize,
+    /// Archivos con marcadores rotos, y cuántos.
+    broken_targets: Vec<(&'r Report, usize)>,
+    with_named_destinations: usize,
+    named_destinations: usize,
+    invalid_named_destinations: usize,
 }
 
 impl<'r> Tally<'r> {
@@ -447,6 +478,14 @@ impl<'r> Tally<'r> {
         for (key, text) in &summary.invalid_dates {
             self.invalid_dates.push((report, key, text));
         }
+        self.with_outline += usize::from(summary.outline_items > 0);
+        self.outline_items += summary.outline_items;
+        if summary.broken_targets > 0 {
+            self.broken_targets.push((report, summary.broken_targets));
+        }
+        self.with_named_destinations += usize::from(summary.named_destinations > 0);
+        self.named_destinations += summary.named_destinations;
+        self.invalid_named_destinations += summary.invalid_named_destinations;
     }
 
     /// Los errores de los archivos cifrados que no se pudieron descifrar no
@@ -552,6 +591,28 @@ fn print_totals(t: &Tally<'_>) {
     println!("  con XMP ilegible:          {}", t.xmp_errors.len());
     println!("  con título:                {}", t.with_title);
     println!("  fechas ilegibles:          {}", t.invalid_dates.len());
+
+    println!("\nNavegación");
+    println!(
+        "  con marcadores:            {} ({} marcadores)",
+        t.with_outline, t.outline_items
+    );
+    println!(
+        "  marcadores rotos:          {} (en {} archivos)",
+        t.broken_targets
+            .iter()
+            .map(|(_, count)| count)
+            .sum::<usize>(),
+        t.broken_targets.len()
+    );
+    println!(
+        "  con destinos con nombre:   {} ({} destinos)",
+        t.with_named_destinations, t.named_destinations
+    );
+    println!(
+        "  destinos con nombre rotos: {}",
+        t.invalid_named_destinations
+    );
 }
 
 fn print_details(t: &Tally<'_>, name: &dyn Fn(&Path) -> String) {
@@ -590,6 +651,12 @@ fn print_details(t: &Tally<'_>, name: &dyn Fn(&Path) -> String) {
         println!("\nFechas ilegibles (hasta 20):");
         for (report, key, text) in t.invalid_dates.iter().take(20) {
             println!("  {}: /{key} ({text:?})", name(&report.path));
+        }
+    }
+    if !t.broken_targets.is_empty() {
+        println!("\nMarcadores rotos:");
+        for (report, count) in &t.broken_targets {
+            println!("  {count:>6}  {}", name(&report.path));
         }
     }
     if !t.without_pages.is_empty() {

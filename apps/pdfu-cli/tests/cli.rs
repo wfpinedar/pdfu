@@ -473,3 +473,114 @@ fn info_notes_invalid_xmp_and_keeps_going() {
         "stdout: {stdout}"
     );
 }
+
+#[test]
+fn outline_prints_the_tree_with_targets() {
+    let output = pdfu(&["outline".as_ref(), fixture("outline.pdf").as_os_str()]);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "Capítulo 1 → page 1, fit page\n\
+         \x20 Sección 1.1 → page 2, at (72, 700)\n\
+         \x20 Sección 1.2 → page 3, fit width at y 500\n\
+         Capítulo 2 → page 4, fit (10, 20)-(300, 400)\n\
+         \x20 Sitio web → https://example.org/pdfu\n\
+         \x20 Otro documento → anexo.pdf, page 1, fit page\n\
+         Destino roto → broken destination\n\
+         Siguiente página → viewer action NextPage\n"
+    );
+}
+
+#[test]
+fn outline_json_nests_items_and_counts_pages_from_one() {
+    let output = pdfu(&[
+        "outline".as_ref(),
+        "--json".as_ref(),
+        fixture("outline.pdf").as_os_str(),
+    ]);
+
+    assert!(output.status.success());
+    let outline: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let first = &outline[0];
+    assert_eq!(first["title"], "Capítulo 1");
+    assert_eq!(first["open"], true);
+    assert_eq!(first["bold"], true);
+    assert_eq!(first["color"], serde_json::json!([1.0, 0.0, 0.0]));
+    assert_eq!(first["target"]["page"], 1);
+    assert_eq!(first["target"]["view"]["type"], "Fit");
+    let section = &first["children"][0];
+    assert_eq!(section["target"]["view"]["left"], 72.0);
+    assert!(section["target"]["view"]["zoom"].is_null());
+    let remote = &outline[1]["children"][1]["target"];
+    assert_eq!(remote["type"], "remote");
+    assert_eq!(remote["file"], "anexo.pdf");
+    assert_eq!(remote["page"], 1);
+    assert_eq!(remote["new_window"], true);
+    assert_eq!(outline[2]["target"]["type"], "broken");
+    assert_eq!(outline[3]["target"]["action"], "NextPage");
+}
+
+#[test]
+fn outline_notes_documents_without_one() {
+    let output = pdfu(&["outline".as_ref(), fixture("minimal.pdf").as_os_str()]);
+
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"");
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "note: the document has no outline\n"
+    );
+}
+
+#[test]
+fn info_counts_outline_items_and_named_destinations() {
+    let path = fixture("outline.pdf");
+    let output = pdfu(&["info".as_ref(), path.as_os_str()]);
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains("page size: 612 x 792 (Letter)\noutline:   8 items\ndests:     4 named\n"),
+        "stdout: {stdout}"
+    );
+
+    let output = pdfu(&["info".as_ref(), "--json".as_ref(), path.as_os_str()]);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["named_destinations"], 4);
+    assert_eq!(report["outline"][1]["title"], "Capítulo 2");
+    assert_eq!(report["outline"][1]["italic"], true);
+}
+
+#[test]
+fn dests_lists_named_destinations_by_name() {
+    let output = pdfu(&["dests".as_ref(), fixture("outline.pdf").as_os_str()]);
+
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "page  view                            name\n\
+         \x20  4  fit content                     cap2\n\
+         \x20  1  -                               inicio\n\
+         \x20  2  at (72, 700)                    sec11\n\
+         \x20  3  fit width at y 500              viejo\n"
+    );
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "note: 1 named destination leading nowhere ignored\n"
+    );
+
+    let output = pdfu(&[
+        "dests".as_ref(),
+        "--json".as_ref(),
+        fixture("outline.pdf").as_os_str(),
+    ]);
+    let dests: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(dests[2]["name"], "sec11");
+    assert_eq!(dests[2]["page"], 2);
+    assert_eq!(dests[2]["view"]["top"], 700.0);
+}

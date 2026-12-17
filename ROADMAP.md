@@ -10,13 +10,16 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 
 > **Hito actual: M2, Modelo de documento (🚧).** M1 cerrado (99,74 % del
 > corpus abierto, 0 pánicos, fuzzing de 15 minutos sin fallos). Entregas 1 a
-> 3 de M2 hechas: árbol de páginas con herencia y tolerancia a árboles rotos,
-> descifrado de solo lectura (RC4, AES-128 y AES-256) y metadatos (Info y
-> XMP). En el corpus se leen 26 de los 27 cifrados, 1165 de 1170 documentos
-> dan páginas y los metadatos del diccionario de información coinciden con
-> `pdfinfo` en 2185 de 2195 campos. Ver [docs/rendimiento.md](docs/rendimiento.md).
+> 4 de M2 hechas: árbol de páginas con herencia y tolerancia a árboles rotos,
+> descifrado de solo lectura (RC4, AES-128 y AES-256), metadatos (Info y XMP)
+> y marcadores con destinos. En el corpus se leen 26 de los 27 cifrados y
+> 1165 de 1170 documentos dan páginas. Contrastado con poppler: metadatos
+> iguales en 2185 de 2195 campos, marcadores en 402 de 404 y destinos con
+> nombre en 2763 de 2763; las diferencias son a favor de pdfu o ambiguas. Ver
+> [docs/rendimiento.md](docs/rendimiento.md).
 >
-> **Siguiente entrega:** marcadores (outline), destinos y árboles de nombres.
+> **Siguiente entrega:** parser de objetos más tolerante y comparación del
+> número de páginas del corpus con `pdfinfo` (criterio de salida de M2).
 >
 > _Última actualización: 2026-12-17_
 
@@ -137,10 +140,16 @@ carga perezosa. Ver [ADR 0002](docs/adr/0002-parser-propio.md).
 - [x] `pdfu info` con metadatos y `--json` (páginas, metadatos y cifrado); título en la línea de estado de la GUI
 - [x] Fixtures contrastados con `pdfinfo`; comparación con `pdfinfo` en todo el corpus; metadatos en el recorrido del corpus y en el fuzz target `open_document`
 
+**Entrega 4 ✅**
+- [x] Marcadores (outline): título, estilo, plegado y destino de cada uno, con tolerancia a ciclos, enlaces rotos y anidamiento excesivo (64 niveles)
+- [x] Destinos explícitos (los 8 encuadres) y con nombre: árboles de nombres (`/Names /Dests`) y diccionario `/Dests` de PDF 1.1; acciones `GoTo`, `GoToR`, `URI`, `Launch`, `Named` y `JavaScript` (esta, sin ejecutar)
+- [x] `pdfu outline` y `pdfu dests` (texto y `--json`); recuento de marcadores y destinos en `pdfu info` y el árbol completo en `pdfu info --json`
+- [x] Contraste con poppler en todo el corpus (`pdftohtml -xml`, `pdfinfo -dests`); navegación en el recorrido del corpus y en el fuzz target `open_document`
+
 **Entregas siguientes**
-- [ ] Marcadores (outline), destinos y árboles de nombres; marcadores en `pdfu info` (texto y `--json`)
 - [ ] Parser de objetos más tolerante, como pdf.js: saltar tokens inválidos dentro de diccionarios y arrays. Casos del corpus: nombres con espacios (`/Arial,Unicode MS`), `)` sueltos, `26  R` sin generación y objetos vacíos (`1 0 obj endobj`); con eso se abriría uno de los 3 fatales
-- [ ] Medir el criterio de salida: comparar páginas y metadatos del corpus con una referencia externa (p. ej. `pdfinfo` como oráculo solo en pruebas, sin enlazarlo)
+- [ ] Medir el criterio de salida: comparar el número de páginas del corpus con `pdfinfo` (oráculo solo en pruebas, sin enlazarlo); los metadatos y los marcadores ya están contrastados
+- [ ] Etiquetas de página (`/PageLabels`, árbol de números): «iv», «A-3»… en `pdfu pages` y en la GUI
 
 **Criterio de salida:** número de páginas y metadatos correctos en todo el corpus.
 

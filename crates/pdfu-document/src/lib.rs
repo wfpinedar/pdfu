@@ -20,25 +20,30 @@
 //! ([`Document::open_with_password`]).
 //!
 //! Estado: hito M2. Catálogo, árbol de páginas con herencia de atributos,
-//! descifrado y metadatos (Info y XMP); los marcadores llegan en la siguiente
-//! entrega.
+//! descifrado, metadatos (Info y XMP), marcadores y destinos.
 
 mod date;
+mod destination;
 mod geometry;
 mod metadata;
+mod name_tree;
+mod outline;
 mod page;
 mod page_tree;
 mod text;
 
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use pdfu_syntax::{Dictionary, EncryptionStatus, File, SyntaxError, Version};
+use pdfu_syntax::{Dictionary, EncryptionStatus, File, ObjectId, SyntaxError, Version};
 
 pub use date::PdfDate;
+pub use destination::{Destination, NamedDestinations, RemoteDestination, Target, View};
 pub use geometry::{Rect, Rotation};
 pub use metadata::{DocumentInfo, Metadata, Xmp, XmpError};
+pub use outline::{MAX_DEPTH as MAX_OUTLINE_DEPTH, OutlineItem};
 pub use page::Page;
 pub use pdfu_syntax::{Cipher, Encryption, Permissions};
 pub use text::decode_text_string;
@@ -53,8 +58,18 @@ pub struct Document {
     catalog: Arc<Dictionary>,
     pages: Arc<[Page]>,
     pages_recovered: bool,
-    /// Se leen la primera vez que se piden: abrir un documento no paga el XMP.
-    metadata: Arc<OnceLock<Metadata>>,
+    /// Se calcula la primera vez que se pide: abrir un documento no paga el
+    /// XMP ni los marcadores.
+    lazy: Arc<Lazy>,
+}
+
+/// Partes del documento que se leen bajo demanda, una sola vez.
+#[derive(Default)]
+struct Lazy {
+    metadata: OnceLock<Metadata>,
+    page_index: OnceLock<HashMap<ObjectId, usize>>,
+    named_destinations: OnceLock<NamedDestinations>,
+    outline: OnceLock<Vec<OutlineItem>>,
 }
 
 impl Document {
@@ -159,7 +174,7 @@ impl Document {
             catalog: Arc::new(catalog),
             pages: tree.pages.into(),
             pages_recovered: tree.recovered,
-            metadata: Arc::default(),
+            lazy: Arc::default(),
         })
     }
 
@@ -225,8 +240,70 @@ impl Document {
     /// # Ok::<(), pdfu_document::DocumentError>(())
     /// ```
     pub fn metadata(&self) -> &Metadata {
-        self.metadata
+        self.lazy
+            .metadata
             .get_or_init(|| metadata::read(&self.file, &self.catalog))
+    }
+
+    /// Índice de la página cuyo objeto es `id`, si es una página del
+    /// documento.
+    pub fn page_index(&self, id: ObjectId) -> Option<usize> {
+        self.page_indices().get(&id).copied()
+    }
+
+    fn page_indices(&self) -> &HashMap<ObjectId, usize> {
+        self.lazy.page_index.get_or_init(|| {
+            let mut indices = HashMap::with_capacity(self.pages.len());
+            for (index, page) in self.pages.iter().enumerate() {
+                if let Some(id) = page.id() {
+                    // Una página repetida en el árbol: vale la primera.
+                    indices.entry(id).or_insert(index);
+                }
+            }
+            indices
+        })
+    }
+
+    /// Destinos con nombre (`/Names /Dests` y `/Dests`). Se leen la primera
+    /// vez que se piden.
+    pub fn named_destinations(&self) -> &NamedDestinations {
+        self.lazy.named_destinations.get_or_init(|| {
+            destination::read_named(
+                &self.file,
+                &self.catalog,
+                self.page_indices(),
+                self.pages.len(),
+            )
+        })
+    }
+
+    /// Marcadores de primer nivel, con sus hijos. Vacío si no tiene. Se leen
+    /// la primera vez que se piden; los destinos con nombre ya vienen
+    /// resueltos.
+    ///
+    /// ```
+    /// use pdfu_document::{Destination, Target, View};
+    ///
+    /// # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/outline.pdf");
+    /// let document = pdfu_document::Document::open(path)?;
+    /// let first = &document.outline()[0];
+    /// assert_eq!(first.title, "Capítulo 1");
+    /// assert_eq!(
+    ///     first.target,
+    ///     Some(Target::Destination(Destination { page: 0, view: View::Fit }))
+    /// );
+    /// # Ok::<(), pdfu_document::DocumentError>(())
+    /// ```
+    pub fn outline(&self) -> &[OutlineItem] {
+        self.lazy.outline.get_or_init(|| {
+            let resolver = destination::Resolver {
+                file: &self.file,
+                page_index: self.page_indices(),
+                page_count: self.pages.len(),
+                named: Some(self.named_destinations()),
+            };
+            outline::read(&resolver, &self.catalog)
+        })
     }
 
     /// El archivo está cifrado. Un documento abierto siempre se puede leer:

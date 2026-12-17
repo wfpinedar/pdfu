@@ -456,11 +456,18 @@ def xmp_packet(title, creators, description=None, subjects=(), producer=None,
     return text.encode("utf-8")
 
 
-def one_page(writer, content_length=None, length_object=False, metadata=None):
+def utf16_text(text):
+    """String de texto UTF-16BE con BOM, en hexadecimal."""
+    return b"<" + ("﻿" + text).encode("utf-16-be").hex().encode() + b">"
+
+
+def one_page(writer, content_length=None, length_object=False, metadata=None,
+             catalog_extra=b""):
     """Catálogo, árbol de una página, contenido y fuente (objetos 1 a 5);
-    `metadata` es el número del stream XMP del catálogo, si lo hay."""
+    `metadata` es el número del stream XMP del catálogo, si lo hay, y
+    `catalog_extra`, más entradas para el catálogo."""
     entry = b"" if metadata is None else b" /Metadata %d 0 R" % metadata
-    writer.obj(1, b"<< /Type /Catalog /Pages 2 0 R" + entry + b" >>")
+    writer.obj(1, b"<< /Type /Catalog /Pages 2 0 R" + entry + catalog_extra + b" >>")
     writer.obj(2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
     writer.obj(
         3,
@@ -837,6 +844,65 @@ def main():
              extra=b" /Type /Metadata /Subtype /XML")
     w.xref(b"/Size 9 /Root 1 0 R /Info 6 0 R")
     w.save("broken-xmp.pdf")
+
+    # --- Marcadores y destinos (M2; ver README.md) ---
+
+    # Cuatro páginas (3, 6, 7, 8); marcadores con cada forma de destino y
+    # de acción, destinos con nombre en un árbol de nombres con /Kids y en
+    # el diccionario /Dests de PDF 1.1.
+    w = Writer()
+    w.obj(1, b"<< /Type /Catalog /Pages 2 0 R /PageMode /UseOutlines /Outlines 20 0 R "
+             b"/Names << /Dests 30 0 R >> /Dests 35 0 R >>")
+    w.obj(2, b"<< /Type /Pages /Kids [3 0 R 6 0 R 7 0 R 8 0 R] /Count 4 "
+             b"/MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> >>")
+    for number in (3, 6, 7, 8):
+        w.obj(number, b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+    w.stream(4, CONTENT)
+    w.obj(5, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    w.obj(20, b"<< /Type /Outlines /First 21 0 R /Last 28 0 R /Count 6 >>")
+    w.obj(21, b"<< /Title " + utf16_text("Capítulo 1") + b" /Parent 20 0 R /Next 24 0 R "
+              b"/First 22 0 R /Last 23 0 R /Count 2 /Dest [3 0 R /Fit] /C [1 0 0] /F 2 >>")
+    w.obj(22, b"<< /Title (Secci\xf3n 1.1) /Parent 21 0 R /Next 23 0 R /Dest (sec11) >>")
+    w.obj(23, b"<< /Title (Secci\xf3n 1.2) /Parent 21 0 R /Prev 22 0 R "
+              b"/A << /S /GoTo /D /viejo >> >>")
+    w.obj(24, b"<< /Title (Cap\xedtulo 2) /Parent 20 0 R /Prev 21 0 R /Next 27 0 R "
+              b"/First 25 0 R /Last 26 0 R /Count -2 /F 1 "
+              b"/A << /S /GoTo /D [8 0 R /FitR 10 20 300 400] >> >>")
+    w.obj(25, b"<< /Title (Sitio web) /Parent 24 0 R /Next 26 0 R "
+              b"/A << /S /URI /URI (https://example.org/pdfu) >> >>")
+    w.obj(26, b"<< /Title (Otro documento) /Parent 24 0 R /Prev 25 0 R "
+              b"/A << /S /GoToR /F (anexo.pdf) /D [0 /Fit] /NewWindow true >> >>")
+    w.obj(27, b"<< /Title (Destino roto) /Parent 20 0 R /Prev 24 0 R /Next 28 0 R "
+              b"/Dest (no-existe) >>")
+    w.obj(28, b"<< /Title (Siguiente p\xe1gina) /Parent 20 0 R /Prev 27 0 R "
+              b"/A << /S /Named /N /NextPage >> >>")
+    w.obj(30, b"<< /Kids [31 0 R 32 0 R] >>")
+    w.obj(31, b"<< /Limits [(cap2) (inicio)] "
+              b"/Names [(cap2) 33 0 R (inicio) [3 0 R /XYZ null null 0]] >>")
+    w.obj(32, b"<< /Limits [(sec11) (zz-roto)] "
+              b"/Names [(sec11) << /D [6 0 R /XYZ 72 700 0] >> (zz-roto) [99 0 R /Fit]] >>")
+    w.obj(33, b"[8 0 R /FitB]")
+    # «inicio» está también en el árbol, que tiene prioridad.
+    w.obj(35, b"<< /viejo [7 0 R /FitH 500] /inicio [6 0 R /Fit] >>")
+    w.xref(b"/Size 36 /Root 1 0 R")
+    w.save("outline.pdf")
+
+    # Marcadores dañados: un /Next que vuelve al principio, un /First que
+    # apunta a un antecesor, un /Next a un objeto que no existe y 70 niveles
+    # de anidamiento (pdfu lee 64).
+    w = Writer()
+    one_page(w, catalog_extra=b" /Outlines 20 0 R")
+    w.obj(20, b"<< /Type /Outlines /First 21 0 R >>")
+    w.obj(21, b"<< /Title (Ciclo) /Next 22 0 R /First 23 0 R /Dest [3 0 R] >>")
+    w.obj(22, b"<< /Title (Vuelve) /Next 21 0 R /First 24 0 R >>")
+    w.obj(23, b"<< /Title (Antecesor) /First 21 0 R /Next 99 0 R >>")
+    w.obj(24, b"<< /Title (Profundo 1) /First 25 0 R >>")
+    for level in range(2, 71):
+        number = 23 + level
+        child = b" /First %d 0 R" % (number + 1) if level < 70 else b""
+        w.obj(number, b"<< /Title (Profundo %d)%s >>" % (level, child))
+    w.xref(b"/Size 94 /Root 1 0 R")
+    w.save("broken-outline.pdf")
 
     # Manejador de seguridad que pdfu no soporta (certificados).
     w = Writer()

@@ -9,7 +9,10 @@ use std::process::ExitCode;
 
 use anyhow::{Context as _, bail};
 use clap::{Parser, Subcommand};
-use pdfu_document::{Document, DocumentError, Encryption, Metadata, PdfDate};
+use pdfu_document::{
+    Document, DocumentError, Encryption, Metadata, OutlineItem, PdfDate, RemoteDestination, Target,
+    View, decode_text_string,
+};
 use pdfu_syntax::{EncryptionStatus, File, ObjectId, XrefEntry};
 use serde_json::{Value, json};
 
@@ -32,6 +35,22 @@ enum Command {
         /// Archivo PDF.
         file: PathBuf,
         /// Escribir la información en JSON, para scripts.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Muestra los marcadores (outline) y adónde lleva cada uno.
+    Outline {
+        /// Archivo PDF.
+        file: PathBuf,
+        /// Escribir los marcadores en JSON, para scripts.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Lista los destinos con nombre: página, encuadre y nombre.
+    Dests {
+        /// Archivo PDF.
+        file: PathBuf,
+        /// Escribir los destinos en JSON, para scripts.
         #[arg(long)]
         json: bool,
     },
@@ -101,6 +120,23 @@ fn run(cli: Cli, out: &mut impl Write) -> anyhow::Result<()> {
                 info(&file, &document, out)
             }
         }
+        Command::Outline { file, json } => {
+            let document = open_document(&file, password)?;
+            if json {
+                let items: Vec<Value> = document.outline().iter().map(outline_json).collect();
+                serde_json::to_writer_pretty(&mut *out, &items)?;
+                writeln!(out)?;
+            } else if document.outline().is_empty() {
+                eprintln!("note: the document has no outline");
+            } else {
+                write_outline(document.outline(), 0, out)?;
+            }
+            Ok(())
+        }
+        Command::Dests { file, json } => {
+            let document = open_document(&file, password)?;
+            dests(&document, json, out)
+        }
         Command::Pages { file } => pages(&file, password, out),
         Command::Objects { file, number } => objects(&file, password, number, out),
         Command::Stream { file, number, raw } => stream(&file, password, number, raw, out),
@@ -117,6 +153,15 @@ fn info(path: &Path, document: &Document, out: &mut impl Write) -> anyhow::Resul
     writeln!(out, "pages:     {}", document.page_count())?;
     if let Some(page) = document.page(0) {
         writeln!(out, "page size: {}", describe_size(page.size()))?;
+    }
+    let outline = document.outline();
+    if !outline.is_empty() {
+        let items: usize = outline.iter().map(|item| 1 + item.descendant_count()).sum();
+        writeln!(out, "outline:   {items} {}", plural(items, "item", "items"))?;
+    }
+    let named = document.named_destinations().len();
+    if named > 0 {
+        writeln!(out, "dests:     {named} named")?;
     }
     match document.encryption() {
         None => writeln!(out, "encrypted: no")?,
@@ -202,6 +247,8 @@ fn info_json(path: &Path, document: &Document, out: &mut impl Write) -> anyhow::
             "xmp": metadata.xmp().is_some(),
             "xmp_error": metadata.xmp_error(),
         },
+        "outline": document.outline().iter().map(outline_json).collect::<Vec<_>>(),
+        "named_destinations": document.named_destinations().len(),
         "encryption": document.encryption().map(encryption_json),
     });
     serde_json::to_writer_pretty(&mut *out, &report)?;
@@ -227,6 +274,217 @@ fn encryption_json(encryption: &Encryption) -> Value {
             "assemble": owner || permissions.can_assemble(),
         },
     })
+}
+
+fn plural<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {
+    if count == 1 { one } else { many }
+}
+
+fn dests(document: &Document, json: bool, out: &mut impl Write) -> anyhow::Result<()> {
+    let named = document.named_destinations();
+    if named.invalid_count() > 0 {
+        eprintln!(
+            "note: {} named {} leading nowhere ignored",
+            named.invalid_count(),
+            plural(named.invalid_count(), "destination", "destinations")
+        );
+    }
+    if json {
+        let entries: Vec<Value> = named
+            .iter()
+            .map(|(name, destination)| {
+                json!({
+                    "name": decode_text_string(name),
+                    "page": destination.page + 1,
+                    "view": view_json(&destination.view),
+                })
+            })
+            .collect();
+        serde_json::to_writer_pretty(&mut *out, &entries)?;
+        writeln!(out)?;
+        return Ok(());
+    }
+    if named.is_empty() {
+        eprintln!("note: the document has no named destinations");
+        return Ok(());
+    }
+    writeln!(out, "page  {:<30}  name", "view")?;
+    for (name, destination) in named.iter() {
+        let view = describe_view(&destination.view);
+        let view = if view.is_empty() {
+            "-".to_owned()
+        } else {
+            view
+        };
+        writeln!(
+            out,
+            "{:>4}  {view:<30}  {}",
+            destination.page + 1,
+            printable(&decode_text_string(name))
+        )?;
+    }
+    Ok(())
+}
+
+/// Un marcador por línea, sangrado según su nivel: `título → destino`.
+fn write_outline(items: &[OutlineItem], depth: usize, out: &mut impl Write) -> io::Result<()> {
+    for item in items {
+        let indent = "  ".repeat(depth);
+        let title = printable(&item.title);
+        match &item.target {
+            Some(target) => writeln!(out, "{indent}{title} → {}", describe_target(target))?,
+            None => writeln!(out, "{indent}{title}")?,
+        }
+        write_outline(&item.children, depth + 1, out)?;
+    }
+    Ok(())
+}
+
+/// `page 3, fit width at y 500`, `https://…`, `broken destination`…
+fn describe_target(target: &Target) -> String {
+    match target {
+        Target::Destination(destination) => {
+            describe_destination(destination.page, &destination.view)
+        }
+        Target::BrokenDestination => "broken destination".to_owned(),
+        Target::Uri(uri) => printable(uri),
+        Target::RemoteFile {
+            file, destination, ..
+        } => {
+            let file = file
+                .as_deref()
+                .map_or_else(|| "another file".to_owned(), printable);
+            match destination {
+                Some(RemoteDestination::Page { page, view }) => {
+                    format!("{file}, {}", describe_destination(*page, view))
+                }
+                Some(RemoteDestination::Named(name)) => format!("{file}#{}", printable(name)),
+                None => file,
+            }
+        }
+        Target::Launch { file } => format!(
+            "launch {}",
+            file.as_deref().map_or_else(|| "?".to_owned(), printable)
+        ),
+        Target::Named(action) => format!("viewer action {}", printable(action)),
+        Target::JavaScript => "JavaScript (not run)".to_owned(),
+        Target::Unsupported(kind) => format!("unsupported action /{}", printable(kind)),
+        _ => "unknown target".to_owned(),
+    }
+}
+
+fn describe_destination(page: usize, view: &View) -> String {
+    let view = describe_view(view);
+    let page = page + 1;
+    if view.is_empty() {
+        format!("page {page}")
+    } else {
+        format!("page {page}, {view}")
+    }
+}
+
+fn describe_view(view: &View) -> String {
+    let at = |axis: &str, value: Option<f64>| {
+        value.map_or_else(String::new, |value| format!(" at {axis} {}", points(value)))
+    };
+    match *view {
+        View::Xyz { left, top, zoom } => {
+            let mut parts = Vec::new();
+            if left.is_some() || top.is_some() {
+                let coordinate = |value: Option<f64>| value.map_or_else(|| "-".to_owned(), points);
+                parts.push(format!("at ({}, {})", coordinate(left), coordinate(top)));
+            }
+            if let Some(zoom) = zoom {
+                parts.push(format!("zoom {}%", points(zoom * 100.0)));
+            }
+            parts.join(", ")
+        }
+        View::Fit => "fit page".to_owned(),
+        View::FitH { top } => format!("fit width{}", at("y", top)),
+        View::FitV { left } => format!("fit height{}", at("x", left)),
+        View::FitR(rect) => format!(
+            "fit ({}, {})-({}, {})",
+            points(rect.left),
+            points(rect.bottom),
+            points(rect.right),
+            points(rect.top)
+        ),
+        View::FitB => "fit content".to_owned(),
+        View::FitBH { top } => format!("fit content width{}", at("y", top)),
+        View::FitBV { left } => format!("fit content height{}", at("x", left)),
+    }
+}
+
+/// Marcador en JSON. Las páginas se cuentan desde 1, como en el texto.
+fn outline_json(item: &OutlineItem) -> Value {
+    json!({
+        "title": item.title,
+        "target": item.target.as_ref().map(target_json),
+        "open": item.open,
+        "bold": item.bold,
+        "italic": item.italic,
+        "color": item.color,
+        "children": item.children.iter().map(outline_json).collect::<Vec<_>>(),
+    })
+}
+
+fn target_json(target: &Target) -> Value {
+    match target {
+        Target::Destination(destination) => json!({
+            "type": "page",
+            "page": destination.page + 1,
+            "view": view_json(&destination.view),
+        }),
+        Target::BrokenDestination => json!({ "type": "broken" }),
+        Target::Uri(uri) => json!({ "type": "uri", "uri": uri }),
+        Target::RemoteFile {
+            file,
+            destination,
+            new_window,
+        } => {
+            let (page, view, name) = match destination {
+                Some(RemoteDestination::Page { page, view }) => {
+                    (Some(page + 1), Some(view_json(view)), None)
+                }
+                Some(RemoteDestination::Named(name)) => (None, None, Some(name)),
+                None => (None, None, None),
+            };
+            json!({
+                "type": "remote",
+                "file": file,
+                "page": page,
+                "view": view,
+                "name": name,
+                "new_window": new_window,
+            })
+        }
+        Target::Launch { file } => json!({ "type": "launch", "file": file }),
+        Target::Named(action) => json!({ "type": "named", "action": action }),
+        Target::JavaScript => json!({ "type": "javascript" }),
+        Target::Unsupported(kind) => json!({ "type": "unsupported", "action": kind }),
+        _ => json!({ "type": "unknown" }),
+    }
+}
+
+fn view_json(view: &View) -> Value {
+    match *view {
+        View::Xyz { left, top, zoom } => {
+            json!({ "type": "XYZ", "left": left, "top": top, "zoom": zoom })
+        }
+        View::Fit => json!({ "type": "Fit" }),
+        View::FitH { top } => json!({ "type": "FitH", "top": top }),
+        View::FitV { left } => json!({ "type": "FitV", "left": left }),
+        View::FitR(rect) => json!({
+            "type": "FitR",
+            "left": rect.left,
+            "bottom": rect.bottom,
+            "right": rect.right,
+            "top": rect.top,
+        }),
+        View::FitB => json!({ "type": "FitB" }),
+        View::FitBH { top } => json!({ "type": "FitBH", "top": top }),
+        View::FitBV { left } => json!({ "type": "FitBV", "left": left }),
+    }
 }
 
 /// `AES-256, R6; user password`.
