@@ -19,22 +19,29 @@
 //! contraseña de usuario vacía, la habitual, o con la que se indique
 //! ([`Document::open_with_password`]).
 //!
-//! Estado: hito M2. Catálogo y árbol de páginas con herencia de atributos y
-//! descifrado; metadatos y marcadores llegan en las siguientes entregas.
+//! Estado: hito M2. Catálogo, árbol de páginas con herencia de atributos,
+//! descifrado y metadatos (Info y XMP); los marcadores llegan en la siguiente
+//! entrega.
 
+mod date;
 mod geometry;
+mod metadata;
 mod page;
 mod page_tree;
+mod text;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use pdfu_syntax::{Dictionary, EncryptionStatus, File, SyntaxError, Version};
 
+pub use date::PdfDate;
 pub use geometry::{Rect, Rotation};
+pub use metadata::{DocumentInfo, Metadata, Xmp, XmpError};
 pub use page::Page;
 pub use pdfu_syntax::{Cipher, Encryption, Permissions};
+pub use text::decode_text_string;
 
 /// Documento PDF abierto y en memoria.
 ///
@@ -46,6 +53,8 @@ pub struct Document {
     catalog: Arc<Dictionary>,
     pages: Arc<[Page]>,
     pages_recovered: bool,
+    /// Se leen la primera vez que se piden: abrir un documento no paga el XMP.
+    metadata: Arc<OnceLock<Metadata>>,
 }
 
 impl Document {
@@ -150,6 +159,7 @@ impl Document {
             catalog: Arc::new(catalog),
             pages: tree.pages.into(),
             pages_recovered: tree.recovered,
+            metadata: Arc::default(),
         })
     }
 
@@ -198,6 +208,25 @@ impl Document {
     /// objetos `/Type /Page` (en orden de número de objeto).
     pub fn pages_recovered(&self) -> bool {
         self.pages_recovered
+    }
+
+    /// Metadatos: título, autor, fechas… del diccionario de información y
+    /// del XMP. Se leen la primera vez que se piden.
+    ///
+    /// ```
+    /// # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/metadata.pdf");
+    /// let document = pdfu_document::Document::open(path)?;
+    /// let metadata = document.metadata();
+    /// assert_eq!(metadata.title(), Some("Título — ñandú"));
+    /// assert_eq!(
+    ///     metadata.creation_date().map(|date| date.to_string()).as_deref(),
+    ///     Some("2026-12-17T10:30:00-05:00")
+    /// );
+    /// # Ok::<(), pdfu_document::DocumentError>(())
+    /// ```
+    pub fn metadata(&self) -> &Metadata {
+        self.metadata
+            .get_or_init(|| metadata::read(&self.file, &self.catalog))
     }
 
     /// El archivo está cifrado. Un documento abierto siempre se puede leer:

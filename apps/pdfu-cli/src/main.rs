@@ -9,8 +9,9 @@ use std::process::ExitCode;
 
 use anyhow::{Context as _, bail};
 use clap::{Parser, Subcommand};
-use pdfu_document::{Document, DocumentError, Encryption};
+use pdfu_document::{Document, DocumentError, Encryption, Metadata, PdfDate};
 use pdfu_syntax::{EncryptionStatus, File, ObjectId, XrefEntry};
+use serde_json::{Value, json};
 
 #[derive(Debug, Parser)]
 #[command(name = "pdfu", version, about = "Utilidad PDF en Rust puro")]
@@ -26,10 +27,13 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Muestra información básica de un PDF.
+    /// Muestra información básica de un PDF: metadatos, páginas y cifrado.
     Info {
         /// Archivo PDF.
         file: PathBuf,
+        /// Escribir la información en JSON, para scripts.
+        #[arg(long)]
+        json: bool,
     },
     /// Lista las páginas con su tamaño visible y su rotación.
     Pages {
@@ -86,16 +90,28 @@ fn is_broken_pipe(error: &anyhow::Error) -> bool {
 fn run(cli: Cli, out: &mut impl Write) -> anyhow::Result<()> {
     let password = cli.password.as_deref();
     match cli.command {
-        Command::Info { file } => info(&file, password, out),
+        Command::Info { file, json } => {
+            let document = open_document(&file, password)?;
+            if let Some(error) = document.metadata().xmp_error() {
+                eprintln!("note: XMP metadata ignored: {error}");
+            }
+            if json {
+                info_json(&file, &document, out)
+            } else {
+                info(&file, &document, out)
+            }
+        }
         Command::Pages { file } => pages(&file, password, out),
         Command::Objects { file, number } => objects(&file, password, number, out),
         Command::Stream { file, number, raw } => stream(&file, password, number, raw, out),
     }
 }
 
-fn info(path: &Path, password: Option<&str>, out: &mut impl Write) -> anyhow::Result<()> {
-    let document = open_document(path, password)?;
+fn info(path: &Path, document: &Document, out: &mut impl Write) -> anyhow::Result<()> {
     writeln!(out, "file:      {}", path.display())?;
+    for (key, value) in metadata_lines(document.metadata()) {
+        writeln!(out, "{:<11}{}", format!("{key}:"), printable(&value))?;
+    }
     writeln!(out, "version:   {}", document.version())?;
     writeln!(out, "size:      {} bytes", document.byte_len())?;
     writeln!(out, "pages:     {}", document.page_count())?;
@@ -110,6 +126,107 @@ fn info(path: &Path, password: Option<&str>, out: &mut impl Write) -> anyhow::Re
         }
     }
     Ok(())
+}
+
+/// Metadatos presentes, en el orden en que se muestran.
+fn metadata_lines(metadata: &Metadata) -> Vec<(&'static str, String)> {
+    let texts = [
+        ("title", metadata.title()),
+        ("author", metadata.author()),
+        ("subject", metadata.subject()),
+        ("keywords", metadata.keywords()),
+        ("creator", metadata.creator()),
+        ("producer", metadata.producer()),
+    ];
+    let dates = [
+        ("created", metadata.creation_date()),
+        ("modified", metadata.modification_date()),
+    ];
+    let pdfa = metadata.xmp().and_then(|xmp| xmp.pdfa.as_deref());
+    texts
+        .into_iter()
+        .filter_map(|(key, value)| Some((key, value?.to_owned())))
+        .chain(
+            dates
+                .into_iter()
+                .filter_map(|(key, date)| Some((key, date?.to_string()))),
+        )
+        .chain(pdfa.map(|pdfa| ("conforms", pdfa.to_owned())))
+        .collect()
+}
+
+/// Texto apto para la terminal: los caracteres de control (saltos de línea,
+/// secuencias de escape) se muestran escapados en lugar de interpretarse.
+fn printable(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() {
+            shown.extend(c.escape_default());
+        } else {
+            shown.push(c);
+        }
+    }
+    shown
+}
+
+fn info_json(path: &Path, document: &Document, out: &mut impl Write) -> anyhow::Result<()> {
+    let metadata = document.metadata();
+    let date = |date: Option<PdfDate>| date.map(|date| date.to_string());
+    let info = metadata.info();
+    let custom: serde_json::Map<String, Value> = info
+        .custom
+        .iter()
+        .map(|(key, value)| (key.clone(), Value::from(value.as_str())))
+        .collect();
+    let report = json!({
+        "file": path.display().to_string(),
+        "version": document.version().to_string(),
+        "size": document.byte_len(),
+        "pages": document.page_count(),
+        "page_size": document.page(0).map(|page| {
+            let (width, height) = page.size();
+            json!({ "width": width, "height": height, "name": paper_name(width, height) })
+        }),
+        "metadata": {
+            "title": metadata.title(),
+            "author": metadata.author(),
+            "subject": metadata.subject(),
+            "keywords": metadata.keywords(),
+            "creator": metadata.creator(),
+            "producer": metadata.producer(),
+            "created": date(metadata.creation_date()),
+            "modified": date(metadata.modification_date()),
+            "trapped": info.trapped,
+            "pdfa": metadata.xmp().and_then(|xmp| xmp.pdfa.as_deref()),
+            "custom": custom,
+            "xmp": metadata.xmp().is_some(),
+            "xmp_error": metadata.xmp_error(),
+        },
+        "encryption": document.encryption().map(encryption_json),
+    });
+    serde_json::to_writer_pretty(&mut *out, &report)?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn encryption_json(encryption: &Encryption) -> Value {
+    let permissions = encryption.permissions();
+    let owner = encryption.status() == &EncryptionStatus::OwnerPassword;
+    json!({
+        "cipher": encryption.cipher().map(|cipher| cipher.to_string()),
+        "revision": encryption.revision(),
+        "status": encryption.status().to_string(),
+        "permissions": {
+            "print": owner || permissions.can_print(),
+            "print_high_quality": owner || permissions.can_print_high_quality(),
+            "modify": owner || permissions.can_modify(),
+            "copy": owner || permissions.can_copy(),
+            "annotate": owner || permissions.can_annotate(),
+            "fill_forms": owner || permissions.can_fill_forms(),
+            "accessibility": owner || permissions.can_extract_for_accessibility(),
+            "assemble": owner || permissions.can_assemble(),
+        },
+    })
 }
 
 /// `AES-256, R6; user password`.
@@ -322,4 +439,22 @@ fn stream(
         eprintln!("note: filters left undecoded: {}", pending.join(", "));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn printable_escapes_control_characters() {
+        assert_eq!(printable("Título — ñandú"), "Título — ñandú");
+        assert_eq!(printable("a\nb\tc"), "a\\nb\\tc");
+        assert_eq!(printable("\u{1b}[31mrojo"), "\\u{1b}[31mrojo");
+    }
+
+    #[test]
+    fn paper_names_ignore_orientation() {
+        assert_eq!(paper_name(842.0, 595.0), Some("A4"));
+        assert_eq!(paper_name(600.0, 800.0), None);
+    }
 }

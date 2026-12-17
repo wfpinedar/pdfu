@@ -417,8 +417,50 @@ def file_id():
     return b"/ID [<%s> <%s>]" % (FILE_ID.hex().encode(), FILE_ID.hex().encode())
 
 
-def one_page(writer, content_length=None, length_object=False):
-    writer.obj(1, b"<< /Type /Catalog /Pages 2 0 R >>")
+def xmp_packet(title, creators, description=None, subjects=(), producer=None,
+               creator_tool=None, create_date=None, modify_date=None, pdfa=None):
+    """Paquete XMP con las propiedades dadas, en las formas habituales:
+    contenedores RDF, elementos simples y atributos abreviados."""
+    def items(container, values, lang=False):
+        attr = ' xml:lang="x-default"' if lang else ""
+        lis = "".join(f"<rdf:li{attr}>{v}</rdf:li>" for v in values)
+        return f"<rdf:{container}>{lis}</rdf:{container}>"
+
+    dc = f"<dc:title>{items('Alt', [title], lang=True)}</dc:title>"
+    dc += f"<dc:creator>{items('Seq', creators)}</dc:creator>"
+    if description:
+        dc += f"<dc:description>{items('Alt', [description], lang=True)}</dc:description>"
+    if subjects:
+        dc += f"<dc:subject>{items('Bag', subjects)}</dc:subject>"
+    attributes = f' pdf:Producer="{producer}"' if producer else ""
+    xmp = f"<xmp:CreatorTool>{creator_tool}</xmp:CreatorTool>" if creator_tool else ""
+    if create_date:
+        xmp += f"<xmp:CreateDate>{create_date}</xmp:CreateDate>"
+    if modify_date:
+        attributes += f' xmp:ModifyDate="{modify_date}"'
+    pdfaid = ""
+    if pdfa:
+        pdfaid = ('<rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/">'
+                  f"<pdfaid:part>{pdfa[0]}</pdfaid:part>"
+                  f"<pdfaid:conformance>{pdfa[1]}</pdfaid:conformance></rdf:Description>")
+    text = (
+        '<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>\n'
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        f"{dc}</rdf:Description>"
+        '<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" '
+        f'xmlns:pdf="http://ns.adobe.com/pdf/1.3/"{attributes}>{xmp}</rdf:Description>'
+        f"{pdfaid}</rdf:RDF></x:xmpmeta>\n" + " " * 200 + '\n<?xpacket end="w"?>'
+    )
+    return text.encode("utf-8")
+
+
+def one_page(writer, content_length=None, length_object=False, metadata=None):
+    """Catálogo, árbol de una página, contenido y fuente (objetos 1 a 5);
+    `metadata` es el número del stream XMP del catálogo, si lo hay."""
+    entry = b"" if metadata is None else b" /Metadata %d 0 R" % metadata
+    writer.obj(1, b"<< /Type /Catalog /Pages 2 0 R" + entry + b" >>")
     writer.obj(2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
     writer.obj(
         3,
@@ -754,6 +796,47 @@ def main():
     w.obj(8, b"<< " + enc.dictionary() + b" >>")
     w.xref(b"/Size 9 /Root 1 0 R /Encrypt 8 0 R " + file_id())
     w.save("encrypted-attachment.pdf")
+
+    # --- Metadatos (M2; ver README.md) ---
+
+    # Diccionario de información con las tres codificaciones de texto, un
+    # valor indirecto, fechas, /Trapped y una entrada propia; el XMP trae
+    # otro título, que no debe ganar al del Info.
+    w = Writer()
+    one_page(w, metadata=8)
+    w.obj(6, b"<< /Title 7 0 R /Author (Ana P\xe9rez \x84 \x95ukasz) "
+             b"/Subject <" + ("﻿Metadatos de prueba ✓".encode()).hex().encode() + b"> "
+             b"/Keywords (pdf, rust) /Creator (Editor de pruebas) /Producer (pdfu fixtures) "
+             b"/CreationDate (D:20261217103000-05'00') /ModDate (D:20261218) "
+             b"/Trapped /False /Proyecto (pdfu) /Vacio () >>")
+    w.obj(7, b"<" + ("﻿Título — ñandú".encode("utf-16-be")).hex().encode() + b">")
+    w.stream(8, xmp_packet(title="Título XMP", creators=["Otra persona"]),
+             extra=b" /Type /Metadata /Subtype /XML")
+    w.xref(b"/Size 9 /Root 1 0 R /Info 6 0 R")
+    w.save("metadata.pdf")
+
+    # PDF 2.0 con los metadatos en XMP (comprimido, con relleno) y un Info
+    # con solo una fecha ilegible: todo sale del XMP.
+    w = Writer(version=b"2.0")
+    one_page(w, metadata=8)
+    w.obj(6, b"<< /CreationDate (ayer) >>")
+    packet = xmp_packet(title="Solo XMP", creators=["Ana", "Luis"], description="Resumen",
+                        subjects=["pdf", "rust"], producer="pdfu fixtures",
+                        creator_tool="Editor", create_date="2026-12-17T10:30:00Z",
+                        modify_date="2026-12-18T08:00:00+01:00", pdfa=("2", "B"))
+    w.stream(8, zlib_compress(packet), extra=b" /Type /Metadata /Subtype /XML /Filter /FlateDecode")
+    w.xref(b"/Size 9 /Root 1 0 R /Info 6 0 R")
+    w.save("xmp-metadata.pdf")
+
+    # XMP que no es XML válido (prefijo sin declarar, como en el corpus): el
+    # documento y su diccionario de información se leen igual.
+    w = Writer()
+    one_page(w, metadata=8)
+    w.obj(6, b"<< /Title (Con XMP roto) >>")
+    w.stream(8, b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><dc:title>Roto</dc:title></x:xmpmeta>',
+             extra=b" /Type /Metadata /Subtype /XML")
+    w.xref(b"/Size 9 /Root 1 0 R /Info 6 0 R")
+    w.save("broken-xmp.pdf")
 
     # Manejador de seguridad que pdfu no soporta (certificados).
     w = Writer()

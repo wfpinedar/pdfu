@@ -39,6 +39,9 @@ válidos): los versionados en git son la referencia.
 | `encrypted-aes-256-password.pdf` | AES-256 (R6) con contraseña de usuario «contraseña» (no ASCII) y de propietario «propietario» |
 | `encrypted-attachment.pdf` | AES-256 (R6) solo para adjuntos (`/StmF` y `/StrF` identidad, `/EFF`, `/AuthEvent /EFOpen`): el documento se lee sin contraseña y el adjunto (7) necesita «adjunto» |
 | `encrypted-unsupported.pdf` | Manejador de seguridad `/Adobe.PubSec` (certificados), no soportado |
+| `metadata.pdf` | Diccionario de información con las tres codificaciones de texto: título UTF-16BE en un objeto indirecto (7), autor en PDFDocEncoding con caracteres de 0x80–0xA0, asunto UTF-8 con BOM; fechas con y sin zona, `/Trapped`, una entrada propia (`/Proyecto`) y una vacía. Su XMP (8) trae otro título, que no debe ganar |
+| `xmp-metadata.pdf` | PDF 2.0 con XMP comprimido (título, autores, descripción, palabras clave, fechas, `pdf:Producer` como atributo y PDF/A-2b) y un diccionario de información con solo una fecha ilegible |
+| `broken-xmp.pdf` | XMP que no es XML válido (prefijo `dc` sin declarar) y diccionario de información con título |
 | `lzw-libtiff.bin` | Datos LZW producidos por libtiff (no es un PDF). Lo genera [`lzw_libtiff.py`](lzw_libtiff.py), que necesita Pillow |
 
 Los cifrados los produce un cifrador independiente del descifrador de pdfu,
@@ -47,6 +50,10 @@ ejecutable `openssl` (que debe estar en el `PATH`). Todos menos
 `encrypted-attachment.pdf` se contrastaron con poppler (`pdfinfo` y
 `pdftotext` con `-upw`/`-opw`); poppler no aplica `/EFF`, así que ese se
 valida solo contra el cifrador.
+
+Los valores del diccionario de información de `metadata.pdf` coinciden con
+los de `pdfinfo -isodates -enc UTF-8 -custom`, salvo la fecha sin zona, que
+poppler supone en UTC y pdfu deja sin zona.
 
 Para añadir un caso: amplía `generate.py`, regenera, documéntalo aquí y
 úsalo en una prueba. Para colecciones grandes de PDFs reales (pdf.js,

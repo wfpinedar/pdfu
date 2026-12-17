@@ -164,6 +164,30 @@ Ahora sus errores cuentan como los de cualquier archivo: los únicos son los
 (`1 0 obj endobj`) de `bug1782186`. A nivel de documento, 1165 con páginas
 (2309), 4 con el árbol recuperado (antes 10) y 4 sin páginas (antes 5).
 
+### Resultados de M2, entrega 3
+
+Metadatos de los 1169 documentos con catálogo válido (con o sin páginas):
+
+| Metadatos | Documentos |
+|---|---|
+| Con diccionario de información | 556 |
+| Con XMP legible | 330 |
+| Con XMP ilegible | 2 (`bug854315`, `issue20453`: prefijos de espacio de nombres sin declarar) |
+| Con título (del diccionario o del XMP) | 153 |
+| Con fechas ilegibles | 0 |
+
+Contraste con `pdfinfo -isodates -enc UTF-8` (poppler) en los 1146 archivos
+que abren los dos: de 2195 campos del diccionario de información (título,
+autor, asunto, palabras clave, creador, productor y fechas, comparando las
+fechas hasta los segundos), 2185 coinciden. Las 10 diferencias:
+
+| Archivo | Campos | Motivo |
+|---|---|---|
+| `PDFBOX-3148-2-fuzzed` | 4 | Fuzzeado: la xref stream no incluye el objeto `/Info`; poppler la reconstruye y pdfu no (tampoco encuentra las páginas) |
+| `imagemagick-*` | 4 | Títulos con un `NUL` final: pdfu lo quita |
+| `crypt_filters` | 1 | Título cifrado con un filtro de cifrado con nombre: pdfu lo descifra y poppler muestra bytes cifrados |
+| `issue9252` | 1 | Fecha `2017124`: poppler lee el día como 4; pdfu, como pdf.js, ignora la cifra suelta y deja el día 1 |
+
 ## Fuzzing
 
 ```sh
@@ -173,8 +197,8 @@ cargo +nightly fuzz run parse_file -- -max_total_time=900
 
 Targets: `parse_header`, `parse_object`, `parse_file` (abre, carga todos los
 objetos y decodifica los streams con un límite de 16 MiB), `decode_filters` y
-`open_document` (catálogo, árbol de páginas y geometría: tamaños siempre
-finitos).
+`open_document` (catálogo, árbol de páginas, geometría y metadatos: tamaños
+siempre finitos y fechas que se escriben y releen igual).
 En la CI corren 60 s por target en cada push y 15 minutos los lunes. Como
 semilla de `parse_file` y `open_document` se usan los fixtures y los PDFs de
 menos de 64 KiB del corpus externo.

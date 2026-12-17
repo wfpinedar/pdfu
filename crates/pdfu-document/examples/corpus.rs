@@ -27,7 +27,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use pdfu_document::Document;
+use pdfu_document::{Document, DocumentInfo};
 use pdfu_syntax::{Encryption, EncryptionStatus, File, ObjectId, XrefEntry};
 
 /// Contraseñas por nombre de archivo.
@@ -43,14 +43,50 @@ enum Outcome {
         encryption: Option<(Encryption, bool)>,
         objects: usize,
         errors: BTreeMap<String, usize>,
-        /// Páginas y si salen de recuperar el árbol, o el error del
-        /// catálogo.
-        pages: Result<(usize, bool), String>,
+        /// Resumen del documento, o el error del catálogo.
+        document: Result<DocumentSummary, String>,
     },
     /// `File::parse` falló.
     Fatal(String),
     /// Pánico: un bug de `pdfu-syntax`.
     Panic(String),
+}
+
+/// Lo que `pdfu-document` sacó de un archivo.
+#[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "indicadores independientes que solo se cuentan"
+)]
+struct DocumentSummary {
+    pages: usize,
+    /// Si las páginas salen de recuperar el árbol.
+    tree_recovered: bool,
+    /// Tiene diccionario de información con alguna entrada.
+    info: bool,
+    /// Tiene un paquete XMP legible.
+    xmp: bool,
+    /// Tiene título (del Info o del XMP).
+    title: bool,
+    xmp_error: Option<String>,
+    /// Fechas del Info que no se pudieron leer: clave y texto.
+    invalid_dates: Vec<(String, String)>,
+}
+
+impl DocumentSummary {
+    fn new(document: &Document) -> Self {
+        let metadata = document.metadata();
+        let info = metadata.info();
+        Self {
+            pages: document.page_count(),
+            tree_recovered: document.pages_recovered(),
+            info: *info != DocumentInfo::default(),
+            xmp: metadata.xmp().is_some(),
+            title: metadata.title().is_some(),
+            xmp_error: metadata.xmp_error().map(str::to_owned),
+            invalid_dates: info.invalid_dates.clone(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -257,15 +293,15 @@ fn read_everything(bytes: Vec<u8>, password: Option<&str>) -> Outcome {
     let encryption = file
         .encryption()
         .map(|encryption| (encryption.clone(), password.is_some()));
-    let pages = Document::from_file(file)
-        .map(|document| (document.page_count(), document.pages_recovered()))
+    let document = Document::from_file(file)
+        .map(|document| DocumentSummary::new(&document))
         .map_err(|error| error_chain(&error));
     Outcome::Opened {
         recovered,
         encryption,
         objects: ids.len(),
         errors,
-        pages,
+        document,
     }
 }
 
@@ -338,6 +374,12 @@ struct Tally<'r> {
     without_catalog: Vec<(&'r Report, &'r str)>,
     /// Documentos sin páginas.
     without_pages: Vec<&'r Report>,
+    with_info: usize,
+    with_xmp: usize,
+    with_title: usize,
+    xmp_errors: Vec<(&'r Report, &'r str)>,
+    /// Fechas ilegibles: archivo, clave y texto.
+    invalid_dates: Vec<(&'r Report, &'r str, &'r str)>,
 }
 
 impl<'r> Tally<'r> {
@@ -353,7 +395,7 @@ impl<'r> Tally<'r> {
                     encryption,
                     objects,
                     errors,
-                    pages,
+                    document,
                 } => {
                     tally.opened += 1;
                     tally.objects += objects;
@@ -374,13 +416,9 @@ impl<'r> Tally<'r> {
                         }
                     };
                     tally.add_errors(report, errors, locked);
-                    match pages {
+                    match document {
                         _ if locked => {}
-                        Ok((0, _)) => tally.without_pages.push(report),
-                        Ok((count, tree_recovered)) => {
-                            tally.pages += count;
-                            tally.tree_recovered += usize::from(*tree_recovered);
-                        }
+                        Ok(summary) => tally.add_document(report, summary),
                         Err(error) => tally.without_catalog.push((report, error)),
                     }
                 }
@@ -392,6 +430,23 @@ impl<'r> Tally<'r> {
             .with_errors
             .sort_by_key(|&(_, failed)| std::cmp::Reverse(failed));
         tally
+    }
+
+    fn add_document(&mut self, report: &'r Report, summary: &'r DocumentSummary) {
+        if summary.pages == 0 {
+            self.without_pages.push(report);
+        }
+        self.pages += summary.pages;
+        self.tree_recovered += usize::from(summary.tree_recovered);
+        self.with_info += usize::from(summary.info);
+        self.with_xmp += usize::from(summary.xmp);
+        self.with_title += usize::from(summary.title);
+        if let Some(error) = &summary.xmp_error {
+            self.xmp_errors.push((report, error));
+        }
+        for (key, text) in &summary.invalid_dates {
+            self.invalid_dates.push((report, key, text));
+        }
     }
 
     /// Los errores de los archivos cifrados que no se pudieron descifrar no
@@ -490,6 +545,13 @@ fn print_totals(t: &Tally<'_>) {
     println!("  sin páginas:               {}", t.without_pages.len());
     println!("  sin catálogo válido:       {}", t.without_catalog.len());
     println!("Páginas:                     {}", t.pages);
+
+    println!("\nMetadatos");
+    println!("  con diccionario de info:   {}", t.with_info);
+    println!("  con XMP legible:           {}", t.with_xmp);
+    println!("  con XMP ilegible:          {}", t.xmp_errors.len());
+    println!("  con título:                {}", t.with_title);
+    println!("  fechas ilegibles:          {}", t.invalid_dates.len());
 }
 
 fn print_details(t: &Tally<'_>, name: &dyn Fn(&Path) -> String) {
@@ -504,8 +566,9 @@ fn print_details(t: &Tally<'_>, name: &dyn Fn(&Path) -> String) {
             println!("  {failed:>6}  {}", name(&report.path));
         }
     }
-    let lists: [(&str, &[(&Report, &str)]); 3] = [
+    let lists: [(&str, &[(&Report, &str)]); 4] = [
         ("Sin catálogo válido", &t.without_catalog),
+        ("XMP ilegible", &t.xmp_errors),
         ("Fatales", &t.fatal),
         ("PÁNICOS", &t.panics),
     ];
@@ -521,6 +584,12 @@ fn print_details(t: &Tally<'_>, name: &dyn Fn(&Path) -> String) {
         println!("\nCifrados sin descifrar:");
         for (report, status) in &t.locked {
             println!("  {}: {status}", name(&report.path));
+        }
+    }
+    if !t.invalid_dates.is_empty() {
+        println!("\nFechas ilegibles (hasta 20):");
+        for (report, key, text) in t.invalid_dates.iter().take(20) {
+            println!("  {}: /{key} ({text:?})", name(&report.path));
         }
     }
     if !t.without_pages.is_empty() {

@@ -44,12 +44,17 @@ el proyecto sigue [SemVer](https://semver.org/lang/es/).
 - `pdfu --password` (también `PDFU_PASSWORD`); `pdfu info` muestra el algoritmo, la contraseña usada y los permisos. La GUI pide la contraseña de los documentos cifrados.
 - El recorrido del corpus usa las contraseñas publicadas por pdf.js (`--passwords`, `--password`) y cuenta los cifrados por estado.
 - Fixtures `encrypted-rc4-40.pdf`, `encrypted-rc4-128.pdf`, `encrypted-aes-128.pdf`, `encrypted-aes-256.pdf`, `encrypted-aes-256-password.pdf`, `encrypted-attachment.pdf` y `encrypted-unsupported.pdf`.
+- M2 (entrega 3): metadatos. `Document::metadata` devuelve `Metadata`: el diccionario de información (`DocumentInfo`, con entradas propias y fechas ilegibles aparte), el XMP (`Xmp`, leído con `roxmltree`; ver ADR 0008) y una vista combinada que da prioridad al diccionario. Se leen una vez y se comparten entre clones.
+- `decode_text_string` (PDFDocEncoding, UTF-16BE/LE y UTF-8 con BOM) y `PdfDate` (fechas PDF tolerantes e ISO 8601 de XMP).
+- `pdfu info` muestra título, autor, asunto, palabras clave, creador, productor, fechas y conformidad PDF/A; `pdfu info --json` da páginas, metadatos y cifrado en JSON. Los caracteres de control de los metadatos se muestran escapados.
+- La GUI muestra el título del documento en la línea de estado.
+- El recorrido del corpus cuenta diccionarios de información, XMP legibles e ilegibles, títulos y fechas ilegibles; el fuzz target `open_document` lee los metadatos.
+- Fixtures `metadata.pdf`, `xmp-metadata.pdf` y `broken-xmp.pdf`.
 
 ### Cambiado
 - `Effect::LoadDocument` de `pdfu-app` lleva la contraseña: `{ path, password }`; `load_document` la recibe.
 - `Document::is_encrypted` usa el estado de cifrado de `File`.
-
-### Cambiado
+- `load_document` lee los metadatos fuera del hilo de la interfaz.
 - `Document::from_bytes` analiza el archivo completo (xref, catálogo y páginas), no solo la cabecera.
 - `File::parse` reconstruye la xref también cuando se lee pero `/Root` no lleva a un catálogo (entradas corruptas, p. ej. tras convertir el archivo como texto).
 - Un objeto que la xref da por usado pero que no está definido en ninguna parte del archivo (su offset apunta a otro objeto o fuera del archivo) se lee como `null` (§7.3.10), como en los lectores habituales, en vez de dar `ObjectMismatch`.

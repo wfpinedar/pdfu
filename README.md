@@ -32,7 +32,8 @@ docs/              arquitectura, decisiones (ADR) y rendimiento
 
 ```sh
 cargo run -p pdfu-gui                          # aplicación de escritorio
-cargo run -p pdfu-cli -- info archivo.pdf      # CLI: versión, páginas, cifrado
+cargo run -p pdfu-cli -- info archivo.pdf      # CLI: metadatos, versión, páginas, cifrado
+cargo run -p pdfu-cli -- info --json archivo.pdf   # lo mismo en JSON
 cargo run -p pdfu-cli -- pages archivo.pdf     # tamaño y rotación de cada página
 cargo run -p pdfu-cli -- --password X info cifrado.pdf   # PDFs con contraseña
 scripts/check.sh                               # comprobaciones de la CI en local

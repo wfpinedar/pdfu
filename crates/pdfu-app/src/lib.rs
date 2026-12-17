@@ -212,8 +212,15 @@ impl AppState {
                     .encryption()
                     .and_then(Encryption::cipher)
                     .map_or_else(String::new, |cipher| format!(" · cifrado {cipher}"));
+                let title = loaded
+                    .document
+                    .metadata()
+                    .title()
+                    .map(display_title)
+                    .filter(|title| !title.is_empty())
+                    .map_or_else(String::new, |title| format!(" · «{title}»"));
                 format!(
-                    "{} · PDF {} · {pages} {} · {} bytes{encryption}",
+                    "{}{title} · PDF {} · {pages} {} · {} bytes{encryption}",
                     file_name(&loaded.path),
                     loaded.document.version(),
                     if pages == 1 { "página" } else { "páginas" },
@@ -236,13 +243,35 @@ impl AppState {
 pub fn load_document(path: PathBuf, password: Option<&Password>) -> Action {
     let password = password.map_or("", Password::as_str);
     let result = Document::open_with_password(&path, password)
-        .map(|document| LoadedDocument {
-            path: path.clone(),
-            document,
+        .map(|document| {
+            // Los metadatos se leen aquí, fuera del hilo de la interfaz, y no
+            // al dibujar la línea de estado por primera vez.
+            let _ = document.metadata();
+            LoadedDocument {
+                path: path.clone(),
+                document,
+            }
         })
         .map_err(Arc::new);
     Action::DocumentLoaded { path, result }
 }
+
+/// Título de los metadatos para una sola línea: sin caracteres de control
+/// ni espacios repetidos, y con a lo sumo [`MAX_TITLE_CHARS`] caracteres.
+fn display_title(title: &str) -> String {
+    let words: Vec<&str> = title
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let line = words.join(" ");
+    match line.char_indices().nth(MAX_TITLE_CHARS) {
+        Some((end, _)) => format!("{}…", line[..end].trim_end()),
+        None => line,
+    }
+}
+
+/// Longitud máxima del título en la línea de estado.
+const MAX_TITLE_CHARS: usize = 60;
 
 fn file_name(path: &std::path::Path) -> String {
     path.file_name()
@@ -273,6 +302,42 @@ mod tests {
             path: PathBuf::from(path),
             document: Document::from_bytes(MINIMAL).unwrap(),
         }
+    }
+
+    #[test]
+    fn status_line_shows_the_document_title() {
+        let bytes = include_bytes!("../../../tests/fixtures/metadata.pdf");
+        let mut state = AppState::default();
+        let _ = state.update(Action::OpenRequested("m.pdf".into()));
+        let _ = state.update(Action::DocumentLoaded {
+            path: "m.pdf".into(),
+            result: Ok(LoadedDocument {
+                path: "m.pdf".into(),
+                document: Document::from_bytes(bytes.as_slice()).unwrap(),
+            }),
+        });
+
+        assert_eq!(
+            state.status_line(),
+            format!(
+                "m.pdf · «Título — ñandú» · PDF 1.7 · 1 página · {} bytes",
+                bytes.len()
+            )
+        );
+    }
+
+    #[test]
+    fn titles_fit_in_one_line() {
+        assert_eq!(display_title("  Informe\n\tanual\u{1b}  "), "Informe anual");
+        assert_eq!(display_title("\u{0}\n"), "");
+        let long = "ñ".repeat(MAX_TITLE_CHARS + 5);
+        let shown = display_title(&long);
+        assert_eq!(shown.chars().count(), MAX_TITLE_CHARS + 1);
+        assert!(shown.ends_with('…'));
+        assert_eq!(
+            display_title(&"a".repeat(MAX_TITLE_CHARS)).len(),
+            MAX_TITLE_CHARS
+        );
     }
 
     fn invalid() -> LoadResult {

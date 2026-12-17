@@ -366,3 +366,110 @@ fn locked_files_can_still_be_inspected() {
     assert!(output.status.success());
     assert_eq!(output.stdout, b"BT /F1 24 Tf 72 720 Td (Hola, pdfu) Tj ET");
 }
+
+#[test]
+fn info_shows_metadata_before_the_technical_details() {
+    let path = fixture("metadata.pdf");
+    let output = pdfu(&["info".as_ref(), path.as_os_str()]);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let expected = "title:     Título — ñandú\n\
+                    author:    Ana Pérez — Łukasz\n\
+                    subject:   Metadatos de prueba ✓\n\
+                    keywords:  pdf, rust\n\
+                    creator:   Editor de pruebas\n\
+                    producer:  pdfu fixtures\n\
+                    created:   2026-12-17T10:30:00-05:00\n\
+                    modified:  2026-12-18T00:00:00\n\
+                    version:   1.7\n";
+    assert!(stdout.contains(expected), "stdout: {stdout}");
+}
+
+#[test]
+fn info_takes_missing_metadata_from_xmp() {
+    let output = pdfu(&["info".as_ref(), fixture("xmp-metadata.pdf").as_os_str()]);
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("title:     Solo XMP\n"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("author:    Ana; Luis\n"),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("conforms:  PDF/A-2b\n"), "stdout: {stdout}");
+}
+
+#[test]
+fn info_json_reports_metadata_pages_and_encryption() {
+    let path = fixture("encrypted-rc4-128.pdf");
+    let output = pdfu(&[
+        "info".as_ref(),
+        "--json".as_ref(),
+        "--password".as_ref(),
+        "usuario".as_ref(),
+        path.as_os_str(),
+    ]);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["version"], "1.4");
+    assert_eq!(report["pages"], 1);
+    assert_eq!(report["size"], std::fs::metadata(&path).unwrap().len());
+    assert_eq!(report["page_size"]["name"], "Letter");
+    assert_eq!(report["page_size"]["width"], 612.0);
+    assert_eq!(report["metadata"]["title"], "Secreto");
+    assert!(report["metadata"]["author"].is_null());
+    assert_eq!(report["metadata"]["xmp"], false);
+    assert_eq!(report["encryption"]["cipher"], "RC4 128-bit");
+    assert_eq!(report["encryption"]["revision"], 3);
+    assert_eq!(report["encryption"]["status"], "user password");
+    assert_eq!(report["encryption"]["permissions"]["print"], true);
+    assert_eq!(report["encryption"]["permissions"]["modify"], false);
+}
+
+#[test]
+fn info_json_includes_dates_and_custom_entries() {
+    let output = pdfu(&[
+        "info".as_ref(),
+        fixture("metadata.pdf").as_os_str(),
+        "--json".as_ref(),
+    ]);
+
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let metadata = &report["metadata"];
+    assert_eq!(metadata["created"], "2026-12-17T10:30:00-05:00");
+    assert_eq!(metadata["trapped"], "False");
+    assert_eq!(
+        metadata["custom"],
+        serde_json::json!({ "Proyecto": "pdfu" })
+    );
+    assert_eq!(metadata["xmp"], true);
+    assert!(report["encryption"].is_null());
+}
+
+#[test]
+fn info_notes_invalid_xmp_and_keeps_going() {
+    let output = pdfu(&["info".as_ref(), fixture("broken-xmp.pdf").as_os_str()]);
+
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.starts_with("note: XMP metadata ignored: invalid XMP: "),
+        "stderr: {stderr}"
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains("title:     Con XMP roto\n"),
+        "stdout: {stdout}"
+    );
+}

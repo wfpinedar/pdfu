@@ -2596,6 +2596,7 @@ dependencies = [
  "clap",
  "pdfu-document",
  "pdfu-syntax",
+ "serde_json",
  "tracing",
  "tracing-subscriber",
 ]
@@ -2607,6 +2608,7 @@ dependencies = [
  "criterion",
  "pdfu-syntax",
  "proptest",
+ "roxmltree",
  "serde_json",
  "thiserror 2.0.21",
  "tracing",

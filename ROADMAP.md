@@ -9,14 +9,14 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 ## Dónde estamos
 
 > **Hito actual: M2, Modelo de documento (🚧).** M1 cerrado (99,74 % del
-> corpus abierto, 0 pánicos, fuzzing de 15 minutos sin fallos). Entregas 1 y
-> 2 de M2 hechas: árbol de páginas con herencia y tolerancia a árboles rotos,
-> y descifrado de solo lectura (RC4, AES-128 y AES-256). En el corpus se leen
-> 26 de los 27 cifrados (el otro tiene `/Encrypt` destruido) y 1165 de 1170
-> documentos dan páginas; los 4 que no, están rotos o usan Brotli. Ver
-> [docs/rendimiento.md](docs/rendimiento.md).
+> corpus abierto, 0 pánicos, fuzzing de 15 minutos sin fallos). Entregas 1 a
+> 3 de M2 hechas: árbol de páginas con herencia y tolerancia a árboles rotos,
+> descifrado de solo lectura (RC4, AES-128 y AES-256) y metadatos (Info y
+> XMP). En el corpus se leen 26 de los 27 cifrados, 1165 de 1170 documentos
+> dan páginas y los metadatos del diccionario de información coinciden con
+> `pdfinfo` en 2185 de 2195 campos. Ver [docs/rendimiento.md](docs/rendimiento.md).
 >
-> **Siguiente entrega:** metadatos (Info y XMP) y `pdfu info` ampliado.
+> **Siguiente entrega:** marcadores (outline), destinos y árboles de nombres.
 >
 > _Última actualización: 2026-12-17_
 
@@ -132,10 +132,13 @@ carga perezosa. Ver [ADR 0002](docs/adr/0002-parser-propio.md).
 - [x] `pdfu --password` (o `PDFU_PASSWORD`), cifrado y permisos en `pdfu info`; petición de contraseña en la GUI
 - [x] Fixtures cifrados por una implementación independiente (Python y OpenSSL) contrastada con poppler; contraseñas del corpus tomadas de pdf.js
 
+**Entrega 3 ✅**
+- [x] Metadatos: diccionario de información (PDFDocEncoding, UTF-16 y UTF-8; fechas PDF) y XMP básico con `roxmltree` ([ADR 0008](docs/adr/0008-metadatos-y-xmp.md)); vista combinada con prioridad del diccionario
+- [x] `pdfu info` con metadatos y `--json` (páginas, metadatos y cifrado); título en la línea de estado de la GUI
+- [x] Fixtures contrastados con `pdfinfo`; comparación con `pdfinfo` en todo el corpus; metadatos en el recorrido del corpus y en el fuzz target `open_document`
+
 **Entregas siguientes**
-- [ ] Metadatos: diccionario Info y XMP básico
-- [ ] Marcadores (outline), destinos y árboles de nombres
-- [ ] `pdfu info` ampliado: páginas, metadatos y marcadores (salida de texto y `--json`)
+- [ ] Marcadores (outline), destinos y árboles de nombres; marcadores en `pdfu info` (texto y `--json`)
 - [ ] Parser de objetos más tolerante, como pdf.js: saltar tokens inválidos dentro de diccionarios y arrays. Casos del corpus: nombres con espacios (`/Arial,Unicode MS`), `)` sueltos, `26  R` sin generación y objetos vacíos (`1 0 obj endobj`); con eso se abriría uno de los 3 fatales
 - [ ] Medir el criterio de salida: comparar páginas y metadatos del corpus con una referencia externa (p. ej. `pdfinfo` como oráculo solo en pruebas, sin enlazarlo)
 
