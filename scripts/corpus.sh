@@ -3,6 +3,7 @@
 #
 # Uso: scripts/corpus.sh fetch    descarga el corpus en corpus/ (unos 160 MB)
 #      scripts/corpus.sh run      lo recorre y exige el criterio de salida de M1
+#      scripts/corpus.sh render   dibuja todas sus páginas a 36 ppp (M3)
 #
 # Los PDFs cifrados se abren con las contraseñas del manifiesto de pruebas de
 # pdf.js y con las de PASSWORDS (publicadas en las pruebas de cada proyecto).
@@ -16,6 +17,8 @@ cd "$(dirname "$0")/.."
 CORPUS_DIR="${CORPUS_DIR:-corpus}"
 # Porcentaje mínimo de archivos que deben abrirse sin error fatal.
 MIN_OPEN_PERCENT="${MIN_OPEN_PERCENT:-99}"
+# Porcentaje mínimo de páginas (de los archivos abiertos) que deben dibujarse.
+MIN_RENDER_PERCENT="${MIN_RENDER_PERCENT:-99.5}"
 
 # nombre | repositorio | commit | rutas del sparse checkout (separadas por espacios)
 SOURCES=(
@@ -59,23 +62,41 @@ fetch() {
   echo "PDFs en $CORPUS_DIR: $(find "$CORPUS_DIR" -name '*.pdf' -not -path '*/.git/*' | wc -l)"
 }
 
-run() {
+require_corpus() {
   if [[ ! -d "$CORPUS_DIR" ]]; then
     echo "No hay corpus en $CORPUS_DIR: ejecuta primero 'scripts/corpus.sh fetch'." >&2
     exit 1
   fi
-  local args=(--min-open-percent "$MIN_OPEN_PERCENT")
+}
+
+# Argumentos de contraseñas comunes a los dos recorridos (en PASSWORD_ARGS).
+password_args() {
+  PASSWORD_ARGS=()
   if [[ -f "$CORPUS_DIR/$PASSWORDS_MANIFEST" ]]; then
-    args+=(--passwords "$CORPUS_DIR/$PASSWORDS_MANIFEST")
+    PASSWORD_ARGS+=(--passwords "$CORPUS_DIR/$PASSWORDS_MANIFEST")
   fi
   for password in "${PASSWORDS[@]}"; do
-    args+=(--password "$password")
+    PASSWORD_ARGS+=(--password "$password")
   done
-  cargo run --release --locked -p pdfu-document --example corpus -- "${args[@]}" "$CORPUS_DIR"
+}
+
+run() {
+  require_corpus
+  password_args
+  cargo run --release --locked -p pdfu-document --example corpus -- \
+    --min-open-percent "$MIN_OPEN_PERCENT" "${PASSWORD_ARGS[@]}" "$CORPUS_DIR"
+}
+
+render() {
+  require_corpus
+  password_args
+  cargo run --release --locked -p pdfu-render --example render_corpus -- \
+    --scale 0.5 --min-render-percent "$MIN_RENDER_PERCENT" "${PASSWORD_ARGS[@]}" "$CORPUS_DIR"
 }
 
 case "${1:-}" in
   fetch) fetch ;;
   run) run ;;
-  *) sed -n '2,12p' "$0"; exit 2 ;;
+  render) render ;;
+  *) sed -n '2,13p' "$0"; exit 2 ;;
 esac

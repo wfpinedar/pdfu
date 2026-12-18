@@ -13,6 +13,7 @@ use pdfu_document::{
     Document, DocumentError, Encryption, LabelRange, Metadata, NumberingStyle, OutlineItem,
     PageLabels, PdfDate, RemoteDestination, Target, View, decode_text_string,
 };
+use pdfu_render::{HayroRenderer, PageIndex, PageRenderer, Pixmap, RenderRequest};
 use pdfu_syntax::{EncryptionStatus, File, ObjectId, XrefEntry};
 use serde_json::{Value, json};
 
@@ -62,6 +63,20 @@ enum Command {
         /// Escribir las páginas en JSON, para scripts.
         #[arg(long)]
         json: bool,
+    },
+    /// Dibuja una página y la guarda como imagen PNG.
+    Render {
+        /// Archivo PDF.
+        file: PathBuf,
+        /// Página (desde 1).
+        #[arg(long, short, default_value_t = 1)]
+        page: usize,
+        /// Resolución en puntos por pulgada (72 = tamaño real en pantalla).
+        #[arg(long, default_value_t = 150.0)]
+        dpi: f32,
+        /// Archivo PNG de salida.
+        #[arg(long, short)]
+        output: PathBuf,
     },
     /// Vuelca el trailer y los objetos en sintaxis PDF (para depurar).
     Objects {
@@ -151,6 +166,15 @@ fn run(cli: Cli, out: &mut impl Write) -> anyhow::Result<()> {
         }
         Command::Objects { file, number } => objects(&file, password, number, out),
         Command::Stream { file, number, raw } => stream(&file, password, number, raw, out),
+        Command::Render {
+            file,
+            page,
+            dpi,
+            output,
+        } => {
+            let document = open_document(&file, password)?;
+            render(&document, page, dpi, &output, out)
+        }
     }
 }
 
@@ -772,6 +796,54 @@ fn objects(
         bail!("{failures} object(s) could not be read");
     }
     Ok(())
+}
+
+/// Renderiza la página `page` (desde 1) a `dpi` y la guarda en `output`.
+fn render(
+    document: &Document,
+    page: usize,
+    dpi: f32,
+    output: &Path,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
+    let pages = document.page_count();
+    let Some(index) = page.checked_sub(1).filter(|&index| index < pages) else {
+        bail!(
+            "page {page} does not exist (the document has {pages} {})",
+            plural(pages, "page", "pages")
+        );
+    };
+    if !dpi.is_finite() || dpi <= 0.0 {
+        bail!("invalid resolution {dpi} dpi");
+    }
+    let request = RenderRequest {
+        page: PageIndex(u32::try_from(index)?),
+        scale: dpi / 72.0,
+    };
+    let pixmap = HayroRenderer::new()
+        .render(document, &request)
+        .with_context(|| format!("cannot render page {page}"))?;
+    let file = std::fs::File::create(output)
+        .with_context(|| format!("cannot create {}", output.display()))?;
+    write_png(&pixmap, BufWriter::new(file))
+        .with_context(|| format!("cannot write {}", output.display()))?;
+    writeln!(
+        out,
+        "page {page}: {} x {} px at {dpi} dpi -> {}",
+        pixmap.width(),
+        pixmap.height(),
+        output.display()
+    )?;
+    Ok(())
+}
+
+fn write_png(pixmap: &Pixmap, writer: impl Write) -> Result<(), png::EncodingError> {
+    let mut encoder = png::Encoder::new(writer, pixmap.width(), pixmap.height());
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(pixmap.data())?;
+    writer.finish()
 }
 
 fn stream(

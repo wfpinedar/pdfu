@@ -197,6 +197,18 @@ impl Document {
         self.file.bytes()
     }
 
+    /// Bytes originales compartidos, sin copiarlos: para un motor de
+    /// renderizado que lee el archivo por su cuenta.
+    pub fn shared_bytes(&self) -> Arc<[u8]> {
+        self.file.shared_bytes()
+    }
+
+    /// Contraseña con la que se descifró el documento, si está cifrado:
+    /// ver [`File::password`].
+    pub fn password(&self) -> Option<&str> {
+        self.file.password()
+    }
+
     /// Capa sintáctica: objetos, xref y trailer.
     pub fn file(&self) -> &File {
         &self.file

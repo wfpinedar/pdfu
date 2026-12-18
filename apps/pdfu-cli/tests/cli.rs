@@ -684,3 +684,148 @@ fn info_json_lists_page_label_ranges() {
     );
     assert!(ranges[3]["style"].is_null(), "«Portada» is only a prefix");
 }
+
+/// Ancho y alto de un PNG, leídos de su cabecera IHDR.
+fn png_size(path: &std::path::Path) -> (u32, u32) {
+    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert!(
+        bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") && &bytes[12..16] == b"IHDR",
+        "{} is not a PNG",
+        path.display()
+    );
+    let field =
+        |at: usize| u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+    (field(16), field(20))
+}
+
+/// Ruta de salida nueva (y borrada) para una prueba.
+fn output_png(name: &str) -> PathBuf {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("cli-{name}.png"));
+    let _ = std::fs::remove_file(&path);
+    path
+}
+
+#[test]
+fn render_writes_the_page_as_png() {
+    let path = fixture("render.pdf");
+    let png = output_png("render-page-2");
+
+    // Página 2: 100 × 200 pt (girada) a 144 ppp.
+    let output = pdfu(&[
+        "render".as_ref(),
+        path.as_os_str(),
+        "--page".as_ref(),
+        "2".as_ref(),
+        "--dpi".as_ref(),
+        "144".as_ref(),
+        "-o".as_ref(),
+        png.as_os_str(),
+    ]);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("page 2: 200 x 400 px at 144 dpi -> {}\n", png.display())
+    );
+    assert_eq!(png_size(&png), (200, 400));
+}
+
+#[test]
+fn render_defaults_to_the_first_page_at_150_dpi() {
+    let path = fixture("minimal.pdf");
+    let png = output_png("render-defaults");
+
+    let output = pdfu(&[
+        "render".as_ref(),
+        path.as_os_str(),
+        "-o".as_ref(),
+        png.as_os_str(),
+    ]);
+
+    assert!(output.status.success());
+    assert_eq!(png_size(&png), (1275, 1650));
+}
+
+#[test]
+fn render_uses_the_password() {
+    let path = fixture("encrypted-rc4-128.pdf");
+    let png = output_png("render-password");
+    let args = [
+        "render".as_ref(),
+        path.as_os_str(),
+        "--dpi".as_ref(),
+        "36".as_ref(),
+        "-o".as_ref(),
+        png.as_os_str(),
+    ];
+
+    let output = pdfu_with_env(&args, Some("usuario"));
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(png_size(&png), (306, 396));
+
+    let output = pdfu(&args);
+    assert!(!output.status.success());
+}
+
+#[test]
+fn render_rejects_bad_requests_without_writing() {
+    let path = fixture("render.pdf");
+    let cases: [(&[&str], &str); 5] = [
+        (
+            &["--page", "0"],
+            "page 0 does not exist (the document has 5 pages)",
+        ),
+        (
+            &["--page", "6"],
+            "page 6 does not exist (the document has 5 pages)",
+        ),
+        (&["--dpi", "0"], "invalid resolution 0 dpi"),
+        (&["--dpi=-72"], "invalid resolution -72 dpi"),
+        // 200 pt a 100 000 ppp no cabe en una imagen.
+        (&["--dpi", "100000"], "invalid pixmap size"),
+    ];
+    for (index, (extra, message)) in cases.iter().enumerate() {
+        let png = output_png(&format!("render-bad-{index}"));
+        let mut args: Vec<&std::ffi::OsStr> = vec!["render".as_ref(), path.as_os_str()];
+        args.extend(extra.iter().map(std::ffi::OsStr::new));
+        args.extend(["-o".as_ref(), png.as_os_str()]);
+
+        let output = pdfu(&args);
+
+        assert!(!output.status.success(), "{extra:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(message), "{extra:?}: {stderr}");
+        assert!(!png.exists(), "{extra:?}: wrote {}", png.display());
+    }
+}
+
+#[test]
+fn render_reports_pages_the_engine_cannot_draw() {
+    let path = fixture("render.pdf");
+    let png = output_png("render-empty-box");
+
+    let output = pdfu(&[
+        "render".as_ref(),
+        path.as_os_str(),
+        "-p".as_ref(),
+        "5".as_ref(),
+        "-o".as_ref(),
+        png.as_os_str(),
+    ]);
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("cannot render page 5") && stderr.contains("empty box"),
+        "{stderr}"
+    );
+    assert!(!png.exists());
+}

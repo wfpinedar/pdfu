@@ -397,6 +397,29 @@ impl File {
         &self.data
     }
 
+    /// Bytes originales compartidos, sin copiarlos: para pasárselos a otro
+    /// lector del mismo archivo, como un motor de renderizado.
+    pub fn shared_bytes(&self) -> Arc<[u8]> {
+        Arc::clone(&self.data)
+    }
+
+    /// Contraseña con la que se descifró el archivo, si está cifrado y se
+    /// pudo descifrar (puede ser la vacía), tal como la usa el manejador de
+    /// seguridad: en R5 y R6, normalizada con `SASLprep` si así se aceptó.
+    /// Sirve a otros lectores que vuelven a abrir los mismos bytes, como un
+    /// motor de renderizado. No aparece en `Debug`.
+    ///
+    /// ```
+    /// # let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/encrypted-rc4-128.pdf")).unwrap();
+    /// let file = pdfu_syntax::File::parse_with_password(bytes.clone(), "usuario")?;
+    /// assert_eq!(file.password(), Some("usuario"));
+    /// assert_eq!(pdfu_syntax::File::parse(bytes)?.password(), None, "locked");
+    /// # Ok::<(), pdfu_syntax::SyntaxError>(())
+    /// ```
+    pub fn password(&self) -> Option<&str> {
+        self.security.as_ref().and_then(Security::password)
+    }
+
     /// Datos codificados (sin aplicar filtros) de un stream de este archivo.
     /// En un archivo cifrado siguen cifrados.
     ///

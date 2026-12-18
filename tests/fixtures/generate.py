@@ -947,6 +947,54 @@ def main():
     w.xref(b"/Size 54 /Root 1 0 R")
     w.save("page-labels.pdf")
 
+    # Pruebas visuales del renderizador (imágenes de referencia en
+    # crates/pdfu-render/tests/references/). Páginas pequeñas con un dibujo
+    # asimétrico, para que un giro o un desplazamiento se note:
+    #   10: formas, curva, transparencia (/ca 0.5), texto Helvetica e imagen
+    #       en línea de 2 × 2 píxeles; 200 × 200.
+    #   11: /Rotate 90 sobre un MediaBox de 200 × 100 (se ve de 100 × 200).
+    #   12: CropBox [50 50 250 150] dentro de un MediaBox de 300 × 300, que
+    #       pinta cuatro cuadrantes de colores y una marca en (60, 60).
+    #   13: /UserUnit 2 sobre un MediaBox de 100 × 50 (mide 200 × 100).
+    #   14: MediaBox sin área: el modelo la sustituye por Letter, pero hayro
+    #       recorta el dibujo a esa caja vacía.
+    w = Writer()
+    pages = range(10, 15)
+    w.obj(1, b"<< /Type /Catalog /Pages 2 0 R >>")
+    w.obj(2, b"<< /Type /Pages /Kids [" + b" ".join(b"%d 0 R" % n for n in pages)
+             + b"] /Count %d /Resources << /Font << /F1 5 0 R >> "
+             b"/ExtGState << /GS1 6 0 R >> >> >>" % len(pages))
+    w.obj(5, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    w.obj(6, b"<< /Type /ExtGState /ca 0.5 >>")
+    marker = b"0 g 0 0 20 20 re f 1 0 0 rg 0 80 20 20 re f "
+    boxes = {
+        10: b"/MediaBox [0 0 200 200]",
+        11: b"/MediaBox [0 0 200 100] /Rotate 90",
+        12: b"/MediaBox [0 0 300 300] /CropBox [50 50 250 150]",
+        13: b"/MediaBox [0 0 100 50] /UserUnit 2",
+        14: b"/MediaBox [0 0 0 0]",
+    }
+    contents = {
+        10: b"0.9 0.1 0.1 rg 20 120 60 60 re f "
+            b"0 0 1 RG 4 w 100 150 m 140 190 180 110 180 150 c S "
+            b"q /GS1 gs 0 0.6 0 rg 50 90 100 60 re f Q "
+            b"BT /F1 28 Tf 0 g 20 30 Td (pdfu) Tj ET "
+            b"q 60 0 0 60 120 20 cm BI /W 2 /H 2 /CS /RGB /BPC 8 ID "
+            b"\xff\x00\x00\x00\xff\x00\x00\x00\xff\xff\xff\x00 EI Q",
+        11: marker + b"0 0 1 rg 100 40 80 20 re f",
+        12: b"1 0 0 rg 0 0 150 150 re f 0 0.6 0 rg 150 0 150 150 re f "
+            b"0 0 1 rg 0 150 150 150 re f 1 1 0 rg 150 150 150 150 re f "
+            b"0 g 55 55 10 10 re f",
+        13: marker + b"0 0 1 rg 50 10 40 30 re f",
+        14: b"BT /F1 24 Tf 72 720 Td (Sin caja) Tj ET",
+    }
+    for number in pages:
+        w.obj(number, b"<< /Type /Page /Parent 2 0 R " + boxes[number]
+                 + b" /Contents %d 0 R >>" % (number + 10))
+        w.stream(number + 10, contents[number])
+    w.xref(b"/Size 25 /Root 1 0 R")
+    w.save("render.pdf")
+
     # Manejador de seguridad que pdfu no soporta (certificados).
     w = Writer()
     one_page(w)

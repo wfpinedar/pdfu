@@ -5,10 +5,25 @@
 //! (adaptadores) se enchufan detrás, así se puede cambiar de motor sin tocar la
 //! GUI. Ver `docs/adr/0004-capas-y-puertos.md`.
 //!
-//! Estado: hito M0, solo el contrato y los tipos. El primer motor llega en M3.
+//! El motor actual es [`HayroRenderer`], sobre el crate `hayro` (Rust puro;
+//! ver `docs/adr/0010-renderizado-con-hayro.md`).
+//!
+//! ```
+//! use pdfu_render::{HayroRenderer, PageIndex, PageRenderer, RenderRequest};
+//!
+//! # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/minimal.pdf");
+//! let document = pdfu_document::Document::open(path)?;
+//! let renderer = HayroRenderer::new();
+//! let request = RenderRequest { page: PageIndex(0), scale: 0.5 };
+//! let pixmap = renderer.render(&document, &request)?;
+//! assert_eq!((pixmap.width(), pixmap.height()), (306, 396)); // Carta US a 36 ppp
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
+mod hayro_renderer;
 mod pixmap;
 
+pub use hayro_renderer::HayroRenderer;
 pub use pixmap::{MAX_DIMENSION, Pixmap};
 
 use pdfu_document::Document;
@@ -56,6 +71,9 @@ pub enum RenderError {
         /// Alto pedido.
         height: u32,
     },
+    /// El motor de renderizado no pudo leer el archivo o dibujar la página.
+    #[error("rendering engine: {0}")]
+    Engine(String),
     /// El búfer no mide `ancho × alto × 4` bytes.
     #[error("pixel buffer has {actual} bytes, expected {expected}")]
     BufferSizeMismatch {

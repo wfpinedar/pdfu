@@ -3,9 +3,10 @@
 Utilidad PDF de escritorio (ver, organizar, anotar, rellenar, firmar…) escrita
 en **Rust puro**: Rápida, segura en memoria y pensada primero para **Linux** algún dia multiplataforma.
 
-> **Estado:** hitos M0 a M2 terminados. Lee PDFs reales (también cifrados o
-> dañados) y muestra sus páginas, metadatos, marcadores, destinos y etiquetas
-> de página; aún no dibuja las páginas (M3).
+> **Estado:** hitos M0 a M2 terminados y M3 en curso. Lee PDFs reales
+> (también cifrados o dañados), muestra sus páginas, metadatos, marcadores,
+> destinos y etiquetas de página, y ya dibuja las páginas en PNG desde la CLI
+> (con `hayro`); la GUI aún no las muestra (M4).
 > Progreso detallado en [ROADMAP.md](ROADMAP.md).
 
 ## Estructura
@@ -14,7 +15,7 @@ en **Rust puro**: Rápida, segura en memoria y pensada primero para **Linux** al
 crates/
   pdfu-syntax/     bytes → objetos PDF (parser propio)
   pdfu-document/   documento: páginas, metadatos, marcadores, etiquetas
-  pdfu-render/     puerto de renderizado (trait PageRenderer)
+  pdfu-render/     renderizado: puerto PageRenderer y adaptador de hayro
   pdfu-app/        núcleo de la app: estado, acciones y efectos (sin GUI)
 apps/
   pdfu-cli/        binario `pdfu`
@@ -39,6 +40,7 @@ cargo run -p pdfu-cli -- info --json archivo.pdf   # lo mismo en JSON
 cargo run -p pdfu-cli -- pages archivo.pdf     # etiqueta, tamaño y rotación de cada página
 cargo run -p pdfu-cli -- outline archivo.pdf   # marcadores y adónde lleva cada uno
 cargo run -p pdfu-cli -- dests archivo.pdf     # destinos con nombre
+cargo run -p pdfu-cli -- render archivo.pdf -p 2 --dpi 150 -o p2.png   # dibuja una página
 cargo run -p pdfu-cli -- --password X info cifrado.pdf   # PDFs con contraseña
 scripts/check.sh                               # comprobaciones de la CI en local
 ```

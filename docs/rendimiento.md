@@ -1,7 +1,7 @@
 # Rendimiento y robustez: benchmarks, corpus y fuzzing
 
-Tres herramientas vigilan que la capa sintáctica sea rápida y no se rompa con
-PDFs reales. Ninguna versiona archivos grandes en el repositorio.
+Tres herramientas vigilan que pdfu (lectura y renderizado) sea rápido y no
+se rompa con PDFs reales. Ninguna versiona archivos grandes en el repositorio.
 
 ## Benchmarks (`criterion`)
 
@@ -275,6 +275,63 @@ pypdf no sirve para el fixture `page-labels.pdf`: exige `/Limits` en los
 nodos intermedios del árbol, que pdfu no necesita porque recorre el árbol
 entero.
 
+### Resultados de M3, entrega 1 (renderizado con hayro)
+
+`scripts/corpus.sh render` dibuja todas las páginas de los archivos que pdfu
+abre, a 36 ppp (escala 0,5), con `HayroRenderer` (ver
+[ADR 0010](adr/0010-renderizado-con-hayro.md)):
+
+| Renderizado del corpus | Resultado |
+|---|---|
+| Páginas pedidas | 2316 (de 1171 archivos abiertos) |
+| Páginas dibujadas | 2306 (99,57 %) |
+| Pánicos | 0 |
+| Pixmaps con un tamaño distinto del modelo | 0 |
+| Tiempo total (release, 16 hilos, Windows) | 5,5 s |
+
+Las 10 páginas que fallan:
+
+| Causa | Archivos (páginas) |
+|---|---|
+| hayro no lee archivos rotos que pdfu sí abre (`invalid PDF`) | 5 (5): `bug1020226`, `issue15590`, `issue9105_other`, `poppler-742-0-fuzzed`, `poppler-937-0-fuzzed` |
+| Cifrado solo de adjuntos: hayro exige la contraseña igualmente | 2 (2): `auth-event-ef-open`, `encrypted-attachment` (este, como `invalid PDF`) |
+| CropBox ∩ MediaBox vacío: hayro recortaría todo (error explícito) | 1 (3): `boundingBox_invalid` |
+
+Antes de que el tamaño lo decidiera el modelo, 7 páginas de 5 archivos
+medían distinto en hayro: las de `/UserUnit` (`bug1947248_forms`,
+`bug1947248_text`, `issue19176`), que hayro ignora, y las de cajas inválidas.
+
+Las páginas más lentas (con las páginas de cada archivo en paralelo):
+`issue16263` (1 página, 5,1 s), `issue19517` (1 página de 8403 × 6304 px a
+36 ppp, 3,3 s) y `freeculture` (352 páginas, 2,3 s). Medir y acotar estos
+casos es parte de la entrega 2 (benchmarks del render).
+
+**Contraste con poppler.** La primera página de cada archivo, a 36 ppp, con
+`pdftoppm -cropbox` (poppler de MiKTeX, antiguo) y con pdfu. Diferencia
+media en niveles de gris (0–255) de 1147 páginas comparadas:
+
+| Diferencia media | Páginas |
+|---|---|
+| ≤ 1 | 480 (41,8 %) |
+| ≤ 2 | 671 (58,5 %) |
+| ≤ 5 | 863 (75,2 %) |
+| ≤ 10 | 992 (86,5 %) |
+| ≤ 20 | 1088 (94,9 %) |
+
+Las diferencias pequeñas son de antialiasing y de fuentes sustitutas (este
+poppler no tiene Symbol ni Arial Unicode). Revisadas a ojo las 30 peores,
+en casi todas acierta hayro: imágenes JPEG 2000, DCT y XObject que este
+poppler no dibuja (`xobject-image`, `issue5481`, `issue5549`, `issue5475`,
+`jpx_subsampling`, `issue19326`), máscaras suaves (`smask_alpha_bc`),
+patrones de mosaico (`issue15716`, `tiling_shading_ctm`), DeviceN
+(`devicen-none-zero-domain`) y `/UserUnit` (`issue19176`, que poppler dibuja
+de 6 × 5 px). En `issue16038` poppler dibuja mejor los patrones de líneas
+finas a 36 ppp; a 200 ppp los dos coinciden. En `bug1552113` no está claro
+cuál acierta. 6 páginas difieren en tamaño en más de 1 px: las 3 con
+`/UserUnit` (poppler lo ignora) y 3 con cajas que poppler reduce a 1 × 1 px
+(`issue19484_1`, `issue19484_2`, `unreadablemetadata`) y pdfu sustituye
+como pdf.js.
+
 ## Fuzzing
 
 ```sh
@@ -342,3 +399,11 @@ fallo ni entradas lentas:
 |---|---|---|
 | `open_document` (con etiquetas de página) | 15 min | 182 670 |
 | `parse_file` | 5 min | 55 600 (antes del arreglo, 30 500 en el mismo tiempo) |
+
+### Resultados de M3, entrega 1
+
+Tras pasar la contraseña aceptada de `pdfu-syntax` a `File::password`, en
+Linux con 937 semillas y sin ningún fallo: `parse_file` 2 min (19 970
+ejecuciones) y `open_document` 5 min (65 130). El renderizado aún no tiene
+fuzz target propio (entrega 2); los pánicos de hayro se capturan y en el
+corpus no hay ninguno.

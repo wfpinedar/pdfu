@@ -247,3 +247,26 @@ fn rebuilt_xref_decrypts_object_streams() {
     assert_eq!(status(&file), EncryptionStatus::UserPassword);
     assert_readable(&file);
 }
+
+#[test]
+fn the_accepted_password_is_kept_for_other_readers() {
+    assert_eq!(
+        open("encrypted-rc4-128.pdf", "usuario").password(),
+        Some("usuario")
+    );
+    assert_eq!(open("encrypted-aes-128.pdf", "").password(), Some(""));
+    assert_eq!(
+        File::parse(read("encrypted-aes-256-password.pdf"))
+            .unwrap()
+            .password(),
+        None,
+        "locked"
+    );
+    // AES-256 (R6): la forma normalizada con SASLprep, que es la que
+    // aceptan otros lectores; el guion blando desaparece.
+    assert_eq!(
+        open("encrypted-aes-256-password.pdf", "contra\u{AD}seña").password(),
+        Some("contraseña")
+    );
+    assert_eq!(open("minimal.pdf", "").password(), None, "not encrypted");
+}

@@ -80,7 +80,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   corpus:
-    name: corpus externo (≥99 % abiertos)
+    name: corpus externo (≥99 % abiertos, ≥99,5 % de páginas dibujadas)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -104,6 +104,16 @@ jobs:
             echo '## Corpus externo'
             echo '```'
             cat corpus.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Dibujar el corpus
+        shell: bash
+        run: |
+          bash scripts/corpus.sh render | tee render.txt
+          {
+            echo '## Renderizado del corpus (hayro, 36 ppp)'
+            echo '```'
+            cat render.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

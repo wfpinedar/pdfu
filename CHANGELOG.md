@@ -62,6 +62,11 @@ el proyecto sigue [SemVer](https://semver.org/lang/es/).
 - `pdfu pages` muestra la etiqueta de cada página y admite `--json`; `pdfu info` resume los rangos de etiquetas y `pdfu info --json` los incluye.
 - El recorrido del corpus cuenta documentos y rangos con etiquetas y las entradas inválidas; el fuzz target `open_document` comprueba que las etiquetas tienen longitud acotada.
 - Fixture `page-labels.pdf`.
+- M3 (entrega 1): renderizado con `HayroRenderer`, adaptador de `hayro` 0.10 (Rust puro) detrás del puerto `PageRenderer` (ADR 0010). El tamaño del pixmap lo decide el modelo de `pdfu-document` (también `/UserUnit`); los pánicos del motor se convierten en `RenderError::Engine`.
+- `pdfu render <archivo> [--page N] [--dpi D] -o salida.png`.
+- `File::shared_bytes`, `File::password` (la contraseña aceptada, normalizada con SASLprep en R5/R6), `Document::shared_bytes` y `Document::password`, para que otros lectores (como hayro) usen los mismos bytes y la misma contraseña.
+- Pruebas de regresión visual de `pdfu-render` con imágenes de referencia y tolerancia (`PDFU_UPDATE_REFERENCES=1` para regenerarlas); fixture `render.pdf`.
+- `scripts/corpus.sh render` y ejemplo `render_corpus` de `pdfu-render`: dibuja todas las páginas del corpus y exige ≥99,5 % y ningún tamaño distinto del modelo; paso nuevo en el job `corpus` de la CI.
 
 ### Cambiado
 - `Effect::LoadDocument` de `pdfu-app` lleva la contraseña: `{ path, password }`; `load_document` la recibe.
@@ -78,6 +83,8 @@ el proyecto sigue [SemVer](https://semver.org/lang/es/).
 - Los diccionarios y arrays con tokens inválidos se leen sin ellos en vez de dar `UnexpectedToken`.
 - `File::parse` reconstruye la xref también cuando el `/Pages` del catálogo no lleva a un diccionario (objeto ausente de la xref), y se queda con la reconstrucción si encuentra un catálogo.
 - Un `/Kids` que apunta a un solo nodo del árbol de páginas, en lugar de a un array, se lee como un array de un elemento, como en poppler.
+
+- Nueva variante `RenderError::Engine` para los fallos del motor de renderizado.
 
 ### Corregido
 - Coste cuadrático en object streams con objetos sin cerrar (lo encontró el fuzzing tras el parser tolerante): cada objeto se lee ahora solo hasta el offset del siguiente, como en poppler. Un archivo de 26 KiB pasaba de 140 ms a 3 ms.

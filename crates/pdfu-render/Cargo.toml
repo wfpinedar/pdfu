@@ -7,8 +7,13 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+hayro.workspace = true
 pdfu-document.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+png.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

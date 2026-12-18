@@ -63,11 +63,22 @@ impl Params<'_> {
     }
 }
 
+/// Contraseña aceptada por [`authenticate`].
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Authenticated {
+    /// Clave del archivo.
+    pub key: Vec<u8>,
+    pub auth: Auth,
+    /// Bytes de la contraseña que se aceptaron: la forma normalizada con
+    /// `SASLprep` (R5 y R6), Latin-1 o los bytes UTF-8 originales.
+    pub password: Vec<u8>,
+}
+
 /// Autentica `password` como contraseña de usuario y, si no lo es, como
-/// contraseña de propietario. Devuelve la clave del archivo.
+/// contraseña de propietario.
 ///
 /// Requiere `params.is_well_formed()`.
-pub(super) fn authenticate(params: &Params<'_>, password: &str) -> Option<(Vec<u8>, Auth)> {
+pub(super) fn authenticate(params: &Params<'_>, password: &str) -> Option<Authenticated> {
     if !params.is_well_formed() {
         return None;
     }
@@ -94,8 +105,12 @@ pub(super) fn authenticate(params: &Params<'_>, password: &str) -> Option<(Vec<u
         } else {
             authenticate_rc4(params, candidate)
         };
-        if found.is_some() {
-            return found;
+        if let Some((key, auth)) = found {
+            return Some(Authenticated {
+                key,
+                auth,
+                password: candidate.clone(),
+            });
         }
     }
     None
@@ -421,7 +436,7 @@ mod tests {
         assert!(params.is_well_formed());
         for &(password, auth) in accepted {
             assert_eq!(
-                authenticate(&params, password),
+                authenticate(&params, password).map(|found| (found.key, found.auth)),
                 Some((hex(vector.key), auth)),
                 "R{} {password:?}",
                 vector.revision

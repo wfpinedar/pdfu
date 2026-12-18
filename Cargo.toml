@@ -22,14 +22,17 @@ publish = false
 pdfu-syntax = { path = "crates/pdfu-syntax" }
 pdfu-document = { path = "crates/pdfu-document" }
 pdfu-app = { path = "crates/pdfu-app" }
+pdfu-render = { path = "crates/pdfu-render" }
 
 # --- Externos (solo Rust puro; ver docs/adr/0001) ---
 aes = "0.9"
 anyhow = "1.0"
 clap = { version = "4.6", features = ["derive", "env"] }
+hayro = "0.10"
 iced = "0.14"
 md-5 = "0.11"
 miniz_oxide = "0.9"
+png = "0.18"
 rfd = "0.18"
 roxmltree = "0.21"
 sha2 = "0.11"

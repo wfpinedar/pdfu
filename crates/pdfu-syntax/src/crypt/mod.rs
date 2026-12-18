@@ -233,6 +233,9 @@ pub(crate) struct Security {
     encrypt_id: Option<ObjectId>,
     /// Clave del archivo, si la contraseña se aceptó.
     key: Option<Vec<u8>>,
+    /// Contraseña aceptada, en la forma que la usa el manejador (ver
+    /// [`Security::password`]).
+    password: Option<String>,
     /// Longitud de la clave del archivo en bytes.
     key_len: usize,
     strings: Method,
@@ -273,6 +276,7 @@ impl Security {
             },
             encrypt_id,
             key: None,
+            password: None,
             key_len: 0,
             strings: Method::Unknown,
             streams: Method::Unknown,
@@ -382,9 +386,13 @@ impl Security {
         }
 
         Ok(match standard::authenticate(&params, password) {
-            Some((key, auth)) => {
-                self.key = Some(key);
-                match auth {
+            Some(found) => {
+                self.key = Some(found.key);
+                // Los bytes Latin-1 de una contraseña no ASCII no son UTF-8:
+                // entonces vale la que se escribió.
+                self.password =
+                    Some(String::from_utf8(found.password).unwrap_or_else(|_| password.to_owned()));
+                match found.auth {
                     Auth::User => EncryptionStatus::UserPassword,
                     Auth::Owner => EncryptionStatus::OwnerPassword,
                 }
@@ -465,6 +473,13 @@ impl Security {
     }
 
     /// Estado público.
+    /// Contraseña aceptada, tal como la usa el manejador: en R5 y R6 ya
+    /// normalizada con `SASLprep` si así se aceptó. `None` si no se aceptó
+    /// ninguna.
+    pub(crate) fn password(&self) -> Option<&str> {
+        self.password.as_deref()
+    }
+
     pub(crate) fn info(&self) -> &Encryption {
         &self.info
     }

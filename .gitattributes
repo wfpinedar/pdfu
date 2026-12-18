@@ -2,3 +2,5 @@
 # Los PDF y los vectores de prueba son binarios: cada byte cuenta.
 *.pdf binary
 *.bin binary
+# Imágenes de referencia de las pruebas visuales.
+*.png binary

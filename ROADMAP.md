@@ -8,18 +8,17 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 
 ## Dónde estamos
 
-> **Hito actual: M3, Renderizado v1 (⏳ 🔀).** M2 cerrado: pdfu lee páginas
-> (con herencia y árboles rotos), PDFs cifrados (RC4, AES-128 y AES-256),
-> metadatos (Info y XMP), marcadores, destinos y etiquetas de página, con un
-> parser tolerante como pdf.js. En el corpus se abre el 99,91 % (1 fatal
-> irrecuperable) y, contra poppler y pypdf, coinciden el número de páginas
-> (1146 de 1148), los metadatos (2196 de 2203 campos), los marcadores (402 de
-> 404), los destinos con nombre (2763 de 2763) y las etiquetas (304 de 304
-> páginas); las diferencias son a favor de pdfu o ambiguas. Ver
+> **Hito actual: M3, Renderizado v1 (🚧).** Entrega 1 hecha: pdfu dibuja
+> páginas con un adaptador de `hayro` (Rust puro) detrás del puerto
+> `PageRenderer` ([ADR 0010](docs/adr/0010-renderizado-con-hayro.md)), y
+> `pdfu render` las guarda en PNG. En el corpus se dibuja el 99,57 % de las
+> páginas (2306 de 2316) sin pánicos y sin discrepancias de tamaño con el
+> modelo; contra poppler, el 94,9 % de las primeras páginas difiere en menos
+> de 20 niveles de gris de media, y en los peores casos acierta hayro. Ver
 > [docs/rendimiento.md](docs/rendimiento.md).
 >
-> **Siguiente paso:** elegir el renderizador de M3 (motor propio o adaptador
-> de `hayro`) y escribir su ADR.
+> **Siguiente paso:** entrega 2 de M3: render de regiones (tiles),
+> benchmarks y fuzz target del render, y regresión visual del corpus.
 >
 > _Última actualización: 2026-12-18_
 
@@ -28,7 +27,7 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 | M0 | Fundaciones | ✅ | |
 | M1 | Capa sintáctica (parser propio) | ✅ | |
 | M2 | Modelo de documento | ✅ | |
-| M3 | Renderizado v1 | ⏳ 🔀 | |
+| M3 | Renderizado v1 | 🚧 | |
 | M4 | Visor en la GUI | ⏳ | |
 | M5 | Texto: extracción, búsqueda y selección | ⏳ | |
 | M6 | Distribución Linux | ⏳ | **v0.1 "Visor"** |
@@ -160,24 +159,26 @@ carga perezosa. Ver [ADR 0002](docs/adr/0002-parser-propio.md).
 **Criterio de salida:** número de páginas y metadatos correctos en todo el corpus.
 ✅ Cumplido el 2026-12-18: páginas iguales que `pdfinfo` en 1146 de 1148 archivos y metadatos en 2196 de 2203 campos (las diferencias, a favor de pdfu o ambiguas; ver [docs/rendimiento.md](docs/rendimiento.md)); 0 pánicos en el corpus; `open_document` 15 min (182 670 ejecuciones) y `parse_file` 5 min sin fallos.
 
-## M3 · Renderizado v1 ⏳ 🔀
+## M3 · Renderizado v1 🚧
 
 **Objetivo:** convertir páginas en píxeles con buena fidelidad.
 
-🔀 **Decisión al empezar (ADR nuevo).** El renderizador va detrás del puerto `PageRenderer` ([ADR 0004](docs/adr/0004-capas-y-puertos.md)):
-- **a) Motor propio** sobre nuestro parser: intérprete del content stream, `tiny-skia` para rasterizar, `skrifa` para fuentes y `zune-jpeg` para imágenes. Control total, pero meses de trabajo.
-- **b) Adaptador de `hayro`** (Rust puro, MIT/Apache): visor rápido ya; se puede reemplazar después sin tocar la GUI.
+**Decisión:** adaptador de `hayro` (Rust puro, Apache-2.0 o MIT) detrás del puerto `PageRenderer` ([ADR 0010](docs/adr/0010-renderizado-con-hayro.md)). Se descartó por ahora el motor propio (intérprete, `tiny-skia`, `skrifa`): meses de trabajo para igualar lo que hayro ya hace. El puerto permite cambiar de motor sin tocar la GUI.
 
-Entregables:
-- [ ] Intérprete del content stream: estado gráfico, caminos, recortes y colores (Device, ICC básico)
-- [ ] Texto: fuentes Type1, TrueType, CFF y Type3; codificaciones y CMaps
-- [ ] Imágenes: inline y XObject, máscaras, JPEG
-- [ ] Transparencia y modos de fusión básicos
-- [ ] Render por tiles, a escala arbitraria
-- [ ] Pruebas de regresión visual: PNG de referencia con tolerancia
-- [ ] `pdfu render <archivo> --page N --dpi D -o salida.png`
+**Entrega 1 ✅**
+- [x] `HayroRenderer`: el tamaño lo decide el modelo de `pdfu-document` (CropBox, rotación y `/UserUnit`) y el dibujo de hayro se escala para llenarlo; pánicos capturados; un análisis por documento; contraseña normalizada (SASLprep) entregada por `pdfu-syntax`
+- [x] Lo que hayro aporta: content streams, fuentes Type1, TrueType, CFF y Type3 con CMaps, imágenes (JPEG, JPEG 2000, JBIG2, CCITT, inline), máscaras, transparencia, modos de fusión, sombreados y patrones
+- [x] Páginas con CropBox ∩ MediaBox vacío: error explícito en lugar de una página en blanco
+- [x] `pdfu render <archivo> --page N --dpi D -o salida.png`
+- [x] Pruebas de regresión visual: PNG de referencia con tolerancia (`PDFU_UPDATE_REFERENCES=1` para regenerarlas) sobre el fixture `render.pdf`
+- [x] `scripts/corpus.sh render` (también en CI): ≥99,5 % de páginas dibujadas y ningún tamaño distinto del modelo; comparación con poppler en todo el corpus
 
-**Criterio de salida:** las páginas del corpus de regresión visual coinciden con la referencia dentro de la tolerancia.
+**Entrega 2 ⏳**
+- [ ] Render de una región de la página (tiles) a escala arbitraria, para el visor de M4
+- [ ] Benchmarks de render (página sencilla y página pesada) y fuzz target `render_page`
+- [ ] Regresión visual del corpus: una huella perceptual por página guardada en el repositorio (sin redistribuir los PDFs) y comparada en CI
+
+**Criterio de salida:** ≥99,5 % de las páginas del corpus dibujadas sin pánicos ni discrepancias de tamaño, pruebas visuales dentro de la tolerancia y regresión visual del corpus estable.
 
 ## M4 · Visor en la GUI ⏳
 
