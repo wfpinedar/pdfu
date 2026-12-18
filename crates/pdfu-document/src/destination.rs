@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, HashMap};
 use pdfu_syntax::{Dictionary, File, Object, ObjectId};
 
 use crate::geometry::Rect;
-use crate::name_tree;
 use crate::text::decode_text_string;
+use crate::tree;
 
 /// Una página del documento y cómo mostrarla.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -255,11 +255,11 @@ pub(crate) fn read_named(
     };
     let mut named = NamedDestinations::default();
 
-    let tree = catalog
+    let dests_tree = catalog
         .get(b"Names")
         .and_then(|names| file.resolve(names).ok())
         .and_then(|names| names.as_dict()?.get(b"Dests").cloned());
-    let mut entries = tree.map_or_else(Vec::new, |root| name_tree::entries(file, &root));
+    let mut entries = dests_tree.map_or_else(Vec::new, |root| tree::names(file, &root));
     // El diccionario de PDF 1.1, para los nombres que no estén en el árbol.
     if let Some(dests) = catalog
         .get(b"Dests")

@@ -77,6 +77,10 @@ struct DocumentSummary {
     broken_targets: usize,
     named_destinations: usize,
     invalid_named_destinations: usize,
+    /// Rangos de etiquetas de página.
+    label_ranges: usize,
+    /// Entradas de `/PageLabels` descartadas.
+    invalid_labels: usize,
 }
 
 impl DocumentSummary {
@@ -99,8 +103,20 @@ impl DocumentSummary {
             broken_targets: broken_targets(document.outline()),
             named_destinations: document.named_destinations().len(),
             invalid_named_destinations: document.named_destinations().invalid_count(),
+            label_ranges: label_ranges(document),
+            invalid_labels: document.page_labels().invalid_count(),
         }
     }
+}
+
+/// Rangos de etiquetas, tras calcular la etiqueta de cada página (para que
+/// el recorrido la ejercite y mida su coste).
+fn label_ranges(document: &Document) -> usize {
+    let labels = document.page_labels();
+    for index in 0..document.page_count() {
+        std::hint::black_box(labels.label(index));
+    }
+    labels.ranges().len()
 }
 
 fn broken_targets(items: &[OutlineItem]) -> usize {
@@ -411,6 +427,10 @@ struct Tally<'r> {
     with_named_destinations: usize,
     named_destinations: usize,
     invalid_named_destinations: usize,
+    with_page_labels: usize,
+    label_ranges: usize,
+    /// Archivos con entradas de `/PageLabels` inválidas, y cuántas.
+    invalid_labels: Vec<(&'r Report, usize)>,
 }
 
 impl<'r> Tally<'r> {
@@ -486,6 +506,11 @@ impl<'r> Tally<'r> {
         self.with_named_destinations += usize::from(summary.named_destinations > 0);
         self.named_destinations += summary.named_destinations;
         self.invalid_named_destinations += summary.invalid_named_destinations;
+        self.with_page_labels += usize::from(summary.label_ranges > 0);
+        self.label_ranges += summary.label_ranges;
+        if summary.invalid_labels > 0 {
+            self.invalid_labels.push((report, summary.invalid_labels));
+        }
     }
 
     /// Los errores de los archivos cifrados que no se pudieron descifrar no
@@ -613,6 +638,18 @@ fn print_totals(t: &Tally<'_>) {
         "  destinos con nombre rotos: {}",
         t.invalid_named_destinations
     );
+    println!(
+        "  con etiquetas de página:   {} ({} rangos)",
+        t.with_page_labels, t.label_ranges
+    );
+    println!(
+        "  etiquetas inválidas:       {} (en {} archivos)",
+        t.invalid_labels
+            .iter()
+            .map(|(_, count)| count)
+            .sum::<usize>(),
+        t.invalid_labels.len()
+    );
 }
 
 fn print_details(t: &Tally<'_>, name: &dyn Fn(&Path) -> String) {
@@ -656,6 +693,12 @@ fn print_details(t: &Tally<'_>, name: &dyn Fn(&Path) -> String) {
     if !t.broken_targets.is_empty() {
         println!("\nMarcadores rotos:");
         for (report, count) in &t.broken_targets {
+            println!("  {count:>6}  {}", name(&report.path));
+        }
+    }
+    if !t.invalid_labels.is_empty() {
+        println!("\nEntradas de etiquetas de página inválidas:");
+        for (report, count) in &t.invalid_labels {
             println!("  {count:>6}  {}", name(&report.path));
         }
     }

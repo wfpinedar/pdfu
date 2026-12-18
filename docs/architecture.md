@@ -49,7 +49,7 @@
 | Crate | Hito | Responsabilidad |
 |---|---|---|
 | `pdfu-syntax` | M0–M2 | Lexer, objetos (parser tolerante, [ADR 0009](adr/0009-parser-tolerante.md)), xref, filtros, recuperación, descifrado ([ADR 0007](adr/0007-descifrado.md)) |
-| `pdfu-document` | M2 | Árbol de páginas, metadatos ([ADR 0008](adr/0008-metadatos-y-xmp.md)), marcadores |
+| `pdfu-document` | M2 | Árbol de páginas, metadatos ([ADR 0008](adr/0008-metadatos-y-xmp.md)), marcadores, destinos y etiquetas de página |
 | `pdfu-render` | M3 | Puerto `PageRenderer`, tiles, caché |
 | `pdfu-text` | M5 | Extracción de texto, búsqueda |
 | `pdfu-write` | M7 | Serialización, guardado completo e incremental |

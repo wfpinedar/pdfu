@@ -10,8 +10,8 @@ use std::process::ExitCode;
 use anyhow::{Context as _, bail};
 use clap::{Parser, Subcommand};
 use pdfu_document::{
-    Document, DocumentError, Encryption, Metadata, OutlineItem, PdfDate, RemoteDestination, Target,
-    View, decode_text_string,
+    Document, DocumentError, Encryption, LabelRange, Metadata, NumberingStyle, OutlineItem,
+    PageLabels, PdfDate, RemoteDestination, Target, View, decode_text_string,
 };
 use pdfu_syntax::{EncryptionStatus, File, ObjectId, XrefEntry};
 use serde_json::{Value, json};
@@ -54,10 +54,14 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Lista las páginas con su tamaño visible y su rotación.
+    /// Lista las páginas con su etiqueta («iv», «A-3»), su tamaño visible y
+    /// su rotación.
     Pages {
         /// Archivo PDF.
         file: PathBuf,
+        /// Escribir las páginas en JSON, para scripts.
+        #[arg(long)]
+        json: bool,
     },
     /// Vuelca el trailer y los objetos en sintaxis PDF (para depurar).
     Objects {
@@ -137,7 +141,14 @@ fn run(cli: Cli, out: &mut impl Write) -> anyhow::Result<()> {
             let document = open_document(&file, password)?;
             dests(&document, json, out)
         }
-        Command::Pages { file } => pages(&file, password, out),
+        Command::Pages { file, json } => {
+            let document = open_document(&file, password)?;
+            if json {
+                pages_json(&document, out)
+            } else {
+                pages(&document, out)
+            }
+        }
         Command::Objects { file, number } => objects(&file, password, number, out),
         Command::Stream { file, number, raw } => stream(&file, password, number, raw, out),
     }
@@ -153,6 +164,14 @@ fn info(path: &Path, document: &Document, out: &mut impl Write) -> anyhow::Resul
     writeln!(out, "pages:     {}", document.page_count())?;
     if let Some(page) = document.page(0) {
         writeln!(out, "page size: {}", describe_size(page.size()))?;
+    }
+    let labels = document.page_labels();
+    if !labels.is_empty() {
+        writeln!(
+            out,
+            "labels:    {}",
+            printable(&describe_labels(labels, document.page_count()))
+        )?;
     }
     let outline = document.outline();
     if !outline.is_empty() {
@@ -247,6 +266,7 @@ fn info_json(path: &Path, document: &Document, out: &mut impl Write) -> anyhow::
             "xmp": metadata.xmp().is_some(),
             "xmp_error": metadata.xmp_error(),
         },
+        "page_labels": document.page_labels().ranges().iter().map(label_range_json).collect::<Vec<_>>(),
         "outline": document.outline().iter().map(outline_json).collect::<Vec<_>>(),
         "named_destinations": document.named_destinations().len(),
         "encryption": document.encryption().map(encryption_json),
@@ -524,20 +544,112 @@ fn describe_permissions(encryption: &Encryption) -> String {
     }
 }
 
-fn pages(path: &Path, password: Option<&str>, out: &mut impl Write) -> anyhow::Result<()> {
-    let document = open_document(path, password)?;
-    writeln!(out, "page  object    rotate  size (pt)")?;
-    for (number, page) in (1..).zip(document.pages()) {
+/// Rangos con etiqueta, como «i–iv, 1–120, A-1»: la primera y la última de
+/// cada rango, hasta tres.
+fn describe_labels(labels: &PageLabels, page_count: usize) -> String {
+    const MAX_SHOWN_RANGES: usize = 3;
+    let ranges = labels.ranges();
+    let mut shown: Vec<String> = ranges
+        .iter()
+        .zip(
+            ranges
+                .iter()
+                .skip(1)
+                .map(|next| next.start)
+                .chain([page_count]),
+        )
+        .take(MAX_SHOWN_RANGES)
+        .map(|(range, end)| {
+            let first = range.label(range.start);
+            let last = range.label(end - 1);
+            if first == last {
+                first
+            } else {
+                format!("{first}–{last}")
+            }
+        })
+        .collect();
+    if ranges.len() > MAX_SHOWN_RANGES {
+        shown.push(format!("… ({} ranges)", ranges.len()));
+    }
+    shown.join(", ")
+}
+
+fn label_range_json(range: &LabelRange) -> Value {
+    json!({
+        "page": range.start + 1,
+        "style": range.style.map(NumberingStyle::name),
+        "prefix": range.prefix,
+        "first_number": range.first_number,
+    })
+}
+
+fn pages(document: &Document, out: &mut impl Write) -> anyhow::Result<()> {
+    // La columna de etiquetas solo aparece si el documento las tiene.
+    let labels: Option<Vec<String>> = (!document.page_labels().is_empty()).then(|| {
+        (0..document.page_count())
+            .map(|index| {
+                document
+                    .page_label(index)
+                    .map_or_else(|| "-".to_owned(), |label| printable(&label))
+            })
+            .collect()
+    });
+    let width = labels.as_ref().map_or(0, |labels| {
+        labels
+            .iter()
+            .map(|label| label.chars().count())
+            .chain(["label".len()])
+            .max()
+            .unwrap_or(0)
+    });
+    let label_column = |label: &str| {
+        let padding = width.saturating_sub(label.chars().count());
+        format!("{label}{}  ", " ".repeat(padding))
+    };
+
+    let header = labels
+        .as_ref()
+        .map_or_else(String::new, |_| label_column("label"));
+    writeln!(out, "page  {header}object    rotate  size (pt)")?;
+    for (index, page) in document.pages().iter().enumerate() {
+        let label = labels
+            .as_ref()
+            .map_or_else(String::new, |labels| label_column(&labels[index]));
         let object = page
             .id()
             .map_or_else(|| "direct".to_owned(), |id| format!("{id} R"));
         writeln!(
             out,
-            "{number:>4}  {object:<8}  {:>5}°  {}",
+            "{:>4}  {label}{object:<8}  {:>5}°  {}",
+            index + 1,
             page.rotation().degrees(),
             describe_size(page.size())
         )?;
     }
+    Ok(())
+}
+
+fn pages_json(document: &Document, out: &mut impl Write) -> anyhow::Result<()> {
+    let pages: Vec<Value> = document
+        .pages()
+        .iter()
+        .enumerate()
+        .map(|(index, page)| {
+            let (width, height) = page.size();
+            json!({
+                "page": index + 1,
+                "label": document.page_label(index),
+                "object": page.id().map(|id| format!("{id} R")),
+                "rotation": page.rotation().degrees(),
+                "width": width,
+                "height": height,
+                "name": paper_name(width, height),
+            })
+        })
+        .collect();
+    serde_json::to_writer_pretty(&mut *out, &pages)?;
+    writeln!(out)?;
     Ok(())
 }
 

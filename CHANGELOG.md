@@ -58,6 +58,10 @@ el proyecto sigue [SemVer](https://semver.org/lang/es/).
 - M2 (entrega 5): parser de objetos tolerante, como pdf.js y poppler. Dentro de diccionarios y arrays se saltan los bytes y tokens que no forman un valor (`)` o `>` sueltos, palabras sueltas como la de `/Arial,Unicode MS`, la `R` de `26  R` sin generación, números mal formados); se descartan las claves que no son nombres y las claves sin un valor válido; un `>>` dentro de un array o una palabra clave estructural (`endobj`, `stream`, `xref`…) cierra lo que quede abierto. Un fin de archivo dentro de un objeto sigue siendo un error.
 - Comparación del número de páginas de todo el corpus con `pdfinfo` (criterio de salida de M2; ver `docs/rendimiento.md`).
 - Fixtures `missing-pages-entry.pdf` y `single-kid-page-tree.pdf`.
+- M2 (entrega 6): etiquetas de página. `Document::page_labels` devuelve `PageLabels` (rangos `LabelRange` con `NumberingStyle`, prefijo y primer número) y `Document::page_label` la etiqueta de cada página. Los números que un estilo no puede escribir (más de `MAX_ROMAN` en romanos, más de `MAX_LETTERS` en letras) salen en decimal.
+- `pdfu pages` muestra la etiqueta de cada página y admite `--json`; `pdfu info` resume los rangos de etiquetas y `pdfu info --json` los incluye.
+- El recorrido del corpus cuenta documentos y rangos con etiquetas y las entradas inválidas; el fuzz target `open_document` comprueba que las etiquetas tienen longitud acotada.
+- Fixture `page-labels.pdf`.
 
 ### Cambiado
 - `Effect::LoadDocument` de `pdfu-app` lleva la contraseña: `{ path, password }`; `load_document` la recibe.
@@ -76,6 +80,7 @@ el proyecto sigue [SemVer](https://semver.org/lang/es/).
 - Un `/Kids` que apunta a un solo nodo del árbol de páginas, en lugar de a un array, se lee como un array de un elemento, como en poppler.
 
 ### Corregido
+- Coste cuadrático en object streams con objetos sin cerrar (lo encontró el fuzzing tras el parser tolerante): cada objeto se lee ahora solo hasta el offset del siguiente, como en poppler. Un archivo de 26 KiB pasaba de 140 ms a 3 ms.
 - `scripts/corpus.sh fetch` en Git Bash (Windows): desactiva `core.autocrlf` en las copias del corpus (la conversión de finales de línea alteraba algún PDF y cambiaba los resultados frente a Linux) y evita que MSYS convierta el patrón `/test/test_manifest.json` en una ruta de Windows (no se descargaban las contraseñas de pdf.js).
 - La búsqueda de `endstream` en streams con `/Length` incorrecto era cuadrática con muchos streams sin `endstream`; ahora usa un índice de posiciones calculado una vez (lineal).
 - CI: el job de fuzzing compilaba para `x86_64-unknown-linux-musl` (target por defecto del `cargo-fuzz` precompilado), incompatible con AddressSanitizer. Ahora usa el target del host y guarda como artefacto las entradas que provoquen fallos.

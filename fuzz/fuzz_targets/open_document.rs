@@ -2,11 +2,12 @@
 //!
 //! Abre la entrada como documento (catálogo y árbol de páginas), consulta la
 //! geometría de cada página y lee los metadatos (Info y XMP), los marcadores
-//! y los destinos con nombre.
+//! los destinos con nombre y las etiquetas de página.
 //! Invariantes: sin pánicos, sin bucles infinitos (ciclos en `/Kids` o
 //! `/Parent`, en `/Next` o `/First`), tamaños de página finitos y no
-//! negativos, destinos que llevan a páginas que existen y marcadores con
-//! profundidad acotada.
+//! negativos, destinos que llevan a páginas que existen, marcadores con
+//! profundidad acotada y etiquetas de longitud acotada, solo para páginas que
+//! existen.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -37,6 +38,22 @@ fuzz_target!(|data: &[u8]| {
         assert!(destination.page < pages);
     }
     check_outline(document.outline(), 0, pages);
+
+    let labels = document.page_labels();
+    for (index, range) in labels.ranges().iter().enumerate() {
+        assert!(range.start < pages && range.first_number >= 1);
+        if let Some(next) = labels.ranges().get(index + 1) {
+            assert!(range.start < next.start, "ranges sorted, without repeats");
+        }
+    }
+    for index in 0..pages {
+        if let Some(label) = labels.label(index) {
+            let prefix = labels.range_of(index).map_or(0, |range| range.prefix.len());
+            // El número más largo: 100 letras (MAX_LETTERS) o u64::MAX en decimal.
+            assert!(label.len() <= prefix + 100, "{label}");
+        }
+    }
+    assert_eq!(labels.label(pages), None);
 });
 
 /// `items` está en el nivel `depth` (0 el primero).

@@ -20,17 +20,19 @@
 //! ([`Document::open_with_password`]).
 //!
 //! Estado: hito M2. Catálogo, árbol de páginas con herencia de atributos,
-//! descifrado, metadatos (Info y XMP), marcadores y destinos.
+//! descifrado, metadatos (Info y XMP), marcadores, destinos y etiquetas de
+//! página.
 
 mod date;
 mod destination;
 mod geometry;
 mod metadata;
-mod name_tree;
 mod outline;
 mod page;
+mod page_label;
 mod page_tree;
 mod text;
+mod tree;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -45,6 +47,7 @@ pub use geometry::{Rect, Rotation};
 pub use metadata::{DocumentInfo, Metadata, Xmp, XmpError};
 pub use outline::{MAX_DEPTH as MAX_OUTLINE_DEPTH, OutlineItem};
 pub use page::Page;
+pub use page_label::{LabelRange, MAX_LETTERS, MAX_ROMAN, NumberingStyle, PageLabels};
 pub use pdfu_syntax::{Cipher, Encryption, Permissions};
 pub use text::decode_text_string;
 
@@ -70,6 +73,7 @@ struct Lazy {
     page_index: OnceLock<HashMap<ObjectId, usize>>,
     named_destinations: OnceLock<NamedDestinations>,
     outline: OnceLock<Vec<OutlineItem>>,
+    page_labels: OnceLock<PageLabels>,
 }
 
 impl Document {
@@ -304,6 +308,20 @@ impl Document {
             };
             outline::read(&resolver, &self.catalog)
         })
+    }
+
+    /// Etiquetas de página (`/PageLabels`): «i», «ii», «1»… Vacías si el
+    /// documento no tiene. Se leen la primera vez que se piden.
+    pub fn page_labels(&self) -> &PageLabels {
+        self.lazy
+            .page_labels
+            .get_or_init(|| page_label::read(&self.file, &self.catalog, self.pages.len()))
+    }
+
+    /// Etiqueta de la página `index` (desde 0), si tiene: ver
+    /// [`PageLabels::label`].
+    pub fn page_label(&self, index: usize) -> Option<String> {
+        self.page_labels().label(index)
     }
 
     /// El archivo está cifrado. Un documento abierto siempre se puede leer:

@@ -46,7 +46,10 @@ anidamiento. Lo que se salta se registra con `tracing::debug!` y su offset.
 
 **Invariante:** cada salto consume al menos un byte, y las palabras clave
 estructurales detienen el contenedor sin consumirse, así que el parser
-siempre termina. Lo comprueban las pruebas de propiedades
+siempre termina. Dentro de un object stream no hay palabras clave
+estructurales: cada objeto se lee solo hasta el offset del siguiente (como
+en poppler), para que un array sin cerrar no recorra el resto del stream
+una vez por objeto. Lo comprueban las pruebas de propiedades
 (`parser_survives_pdf_like_noise`) y los fuzz targets `parse_object`,
 `parse_file` y `open_document`.
 

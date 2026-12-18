@@ -584,3 +584,103 @@ fn dests_lists_named_destinations_by_name() {
     assert_eq!(dests[2]["page"], 2);
     assert_eq!(dests[2]["view"]["top"], 700.0);
 }
+
+#[test]
+fn pages_shows_labels_when_the_document_has_them() {
+    let output = pdfu(&["pages".as_ref(), fixture("page-labels.pdf").as_os_str()]);
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 37);
+    assert_eq!(lines[0], "page  label       object    rotate  size (pt)");
+    assert_eq!(
+        lines[1],
+        "   1  i           10 0 R        0°  595 x 842 (A4)"
+    );
+    assert_eq!(
+        lines[3],
+        "   3  Cap. 5      12 0 R        0°  595 x 842 (A4)"
+    );
+    assert_eq!(
+        lines[32],
+        "  32  Anexo ñ-bb  41 0 R        0°  595 x 842 (A4)"
+    );
+    assert_eq!(
+        lines[34],
+        "  34  MCMXCIX     43 0 R        0°  595 x 842 (A4)"
+    );
+}
+
+#[test]
+fn pages_json_lists_label_object_and_size() {
+    let output = pdfu(&[
+        "pages".as_ref(),
+        "--json".as_ref(),
+        fixture("page-labels.pdf").as_os_str(),
+    ]);
+
+    assert!(output.status.success());
+    let pages: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(pages.as_array().unwrap().len(), 36);
+    assert_eq!(
+        pages[2],
+        serde_json::json!({
+            "page": 3,
+            "label": "Cap. 5",
+            "object": "12 0 R",
+            "rotation": 0,
+            "width": 595.0,
+            "height": 842.0,
+            "name": "A4",
+        })
+    );
+
+    // Sin etiquetas, `label` es null.
+    let output = pdfu(&[
+        "pages".as_ref(),
+        "--json".as_ref(),
+        fixture("page-tree.pdf").as_os_str(),
+    ]);
+    let pages: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(pages[0]["label"].is_null());
+    assert_eq!(pages[0]["rotation"], 90);
+}
+
+#[test]
+fn info_summarizes_page_label_ranges() {
+    let output = pdfu(&["info".as_ref(), fixture("page-labels.pdf").as_os_str()]);
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains("\nlabels:    i–ii, Cap. 5–Cap. 6, Anexo ñ-a–Anexo ñ-bb, … (7 ranges)\n"),
+        "{stdout}"
+    );
+
+    let output = pdfu(&["info".as_ref(), fixture("outline.pdf").as_os_str()]);
+    assert!(
+        !String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("labels:")
+    );
+}
+
+#[test]
+fn info_json_lists_page_label_ranges() {
+    let output = pdfu(&[
+        "info".as_ref(),
+        "--json".as_ref(),
+        fixture("page-labels.pdf").as_os_str(),
+    ]);
+
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let ranges = report["page_labels"].as_array().unwrap();
+    assert_eq!(ranges.len(), 7);
+    assert_eq!(
+        ranges[1],
+        serde_json::json!({ "page": 3, "style": "D", "prefix": "Cap. ", "first_number": 5 })
+    );
+    assert!(ranges[3]["style"].is_null(), "«Portada» is only a prefix");
+}

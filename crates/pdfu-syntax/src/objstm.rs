@@ -3,6 +3,11 @@
 //!
 //! Los datos decodificados empiezan con `/N` pares `número offset` (offsets
 //! relativos a `/First`), seguidos de los objetos.
+//!
+//! Cada objeto se lee solo hasta el offset del siguiente, como en poppler:
+//! dentro de un object stream no hay `endobj` que detenga al parser
+//! tolerante, y sin ese límite un array sin cerrar se leería hasta el final
+//! de los datos una vez por objeto (coste cuadrático).
 
 use crate::error::{SyntaxError, SyntaxErrorKind};
 use crate::lexer::{Lexer, Token};
@@ -16,6 +21,9 @@ pub(crate) struct ObjectStream {
     data: Vec<u8>,
     /// `(número de objeto, offset absoluto en `data`)`, en orden.
     entries: Vec<(u32, usize)>,
+    /// Offsets de `entries`, ordenados y sin repetir: cada objeto acaba
+    /// donde empieza el siguiente.
+    starts: Vec<usize>,
 }
 
 impl ObjectStream {
@@ -64,7 +72,15 @@ impl ObjectStream {
                 "object stream header shorter than /N"
             );
         }
-        Ok(Self { id, data, entries })
+        let mut starts: Vec<usize> = entries.iter().map(|&(_, offset)| offset).collect();
+        starts.sort_unstable();
+        starts.dedup();
+        Ok(Self {
+            id,
+            data,
+            entries,
+            starts,
+        })
     }
 
     /// Números de objeto de la cabecera, con su posición.
@@ -106,9 +122,14 @@ impl ObjectStream {
         if offset >= self.data.len() {
             return Err(SyntaxError::new(SyntaxErrorKind::UnexpectedEof, offset));
         }
+        let next = self.starts.partition_point(|&start| start <= offset);
+        let end = self
+            .starts
+            .get(next)
+            .map_or(self.data.len(), |&end| end.min(self.data.len()));
         // Dentro de un object stream no hay streams (§7.5.7): basta con
         // `parse_object`, sin resolutor de `/Length`.
-        Parser::at(&self.data, offset).parse_object()
+        Parser::at(&self.data[..end], offset).parse_object()
     }
 }
 
@@ -147,6 +168,26 @@ mod tests {
             Some(3)
         );
         assert!(objstm.object(5, 0).unwrap().as_dict().is_some());
+    }
+
+    #[test]
+    fn each_object_ends_where_the_next_one_starts() {
+        // Un array sin cerrar no se come los objetos siguientes.
+        let objstm = stream(&[(5, "[1 2 /A"), (6, "true"), (7, "[3]")]);
+        assert_eq!(
+            objstm.object(5, 0).unwrap_err().kind(),
+            &SyntaxErrorKind::UnexpectedEof
+        );
+        assert_eq!(objstm.object(6, 1).unwrap(), Object::Boolean(true));
+
+        // Con los offsets desordenados en la cabecera, igual.
+        let data = b"7 5 6 0 true [1 2 3]".to_vec();
+        let objstm = ObjectStream::parse(ID, data, 2, 8).unwrap();
+        assert_eq!(objstm.object(6, 1).unwrap(), Object::Boolean(true));
+        assert_eq!(
+            objstm.object(7, 0).unwrap().as_array().map(<[Object]>::len),
+            Some(3)
+        );
     }
 
     #[test]

@@ -8,27 +8,26 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 
 ## Dónde estamos
 
-> **Hito actual: M2, Modelo de documento (🚧).** M1 cerrado (99,74 % del
-> corpus abierto, 0 pánicos, fuzzing de 15 minutos sin fallos). Entregas 1 a
-> 5 de M2 hechas: árbol de páginas con herencia y tolerancia a árboles rotos,
-> descifrado de solo lectura (RC4, AES-128 y AES-256), metadatos (Info y XMP),
-> marcadores con destinos y un parser de objetos tolerante como pdf.js. En el
-> corpus se abre el 99,91 % (1 fatal irrecuperable), se leen 26 de los 27
-> cifrados y 1169 documentos dan páginas. Criterio de salida medido contra
-> poppler: número de páginas igual en 1146 de 1148 archivos y metadatos en
-> 2196 de 2203 campos; también marcadores (402 de 404) y destinos con nombre
-> (2763 de 2763). Las diferencias son a favor de pdfu o ambiguas. Ver
+> **Hito actual: M3, Renderizado v1 (⏳ 🔀).** M2 cerrado: pdfu lee páginas
+> (con herencia y árboles rotos), PDFs cifrados (RC4, AES-128 y AES-256),
+> metadatos (Info y XMP), marcadores, destinos y etiquetas de página, con un
+> parser tolerante como pdf.js. En el corpus se abre el 99,91 % (1 fatal
+> irrecuperable) y, contra poppler y pypdf, coinciden el número de páginas
+> (1146 de 1148), los metadatos (2196 de 2203 campos), los marcadores (402 de
+> 404), los destinos con nombre (2763 de 2763) y las etiquetas (304 de 304
+> páginas); las diferencias son a favor de pdfu o ambiguas. Ver
 > [docs/rendimiento.md](docs/rendimiento.md).
 >
-> **Siguiente entrega:** etiquetas de página (`/PageLabels`) y cierre de M2.
+> **Siguiente paso:** elegir el renderizador de M3 (motor propio o adaptador
+> de `hayro`) y escribir su ADR.
 >
-> _Última actualización: 2026-12-17_
+> _Última actualización: 2026-12-18_
 
 | Hito | Nombre | Estado | Versión |
 |---|---|---|---|
 | M0 | Fundaciones | ✅ | |
 | M1 | Capa sintáctica (parser propio) | ✅ | |
-| M2 | Modelo de documento | 🚧 | |
+| M2 | Modelo de documento | ✅ | |
 | M3 | Renderizado v1 | ⏳ 🔀 | |
 | M4 | Visor en la GUI | ⏳ | |
 | M5 | Texto: extracción, búsqueda y selección | ⏳ | |
@@ -119,7 +118,7 @@ carga perezosa. Ver [ADR 0002](docs/adr/0002-parser-propio.md).
 **Criterio de salida:** el 99 % o más del corpus se abre sin errores fatales y el fuzzing corre 15 minutos sin fallos.
 ✅ Cumplido el 2026-12-17: 1170 de 1173 (99,74 %), 0 pánicos; `parse_file` 15 min (181 000 ejecuciones) y el resto de targets sin fallos.
 
-## M2 · Modelo de documento 🚧
+## M2 · Modelo de documento ✅
 
 **Objetivo:** ver un PDF como documento: páginas, metadatos y estructura.
 
@@ -152,10 +151,14 @@ carga perezosa. Ver [ADR 0002](docs/adr/0002-parser-propio.md).
 - [x] La xref se reconstruye también cuando el `/Pages` del catálogo no lleva a un diccionario, y un `/Kids` que apunta a un solo nodo se lee como un array de uno (casos del corpus)
 - [x] Criterio de salida medido: número de páginas igual que `pdfinfo` en 1146 de 1148 archivos (oráculo solo en pruebas, sin enlazarlo); las 2 diferencias son a favor de pdfu
 
-**Entregas siguientes**
-- [ ] Etiquetas de página (`/PageLabels`, árbol de números): «iv», «A-3»… en `pdfu pages` y en la GUI
+**Entrega 6 ✅**
+- [x] Etiquetas de página (`/PageLabels`, §12.4.2) sobre un árbol de números (§7.9.7) que comparte el recorrido tolerante con el de nombres: romanos, letras, decimales, prefijos y `/St`; entradas inválidas descartadas y contadas
+- [x] `pdfu pages` con columna de etiquetas y `--json`; rangos de etiquetas en `pdfu info` y `pdfu info --json`
+- [x] Contraste con pypdf en todo el corpus (24 documentos, 304 de 304 páginas iguales); etiquetas en el recorrido del corpus y en el fuzz target `open_document`
+- La GUI aún no muestra páginas sueltas: el indicador de página con su etiqueta pasa a M4
 
 **Criterio de salida:** número de páginas y metadatos correctos en todo el corpus.
+✅ Cumplido el 2026-12-18: páginas iguales que `pdfinfo` en 1146 de 1148 archivos y metadatos en 2196 de 2203 campos (las diferencias, a favor de pdfu o ambiguas; ver [docs/rendimiento.md](docs/rendimiento.md)); 0 pánicos en el corpus; `open_document` 15 min (182 670 ejecuciones) y `parse_file` 5 min sin fallos.
 
 ## M3 · Renderizado v1 ⏳ 🔀
 
@@ -184,6 +187,7 @@ Entregables:
 - [ ] Hilo o pool de render con cancelación y prioridades, más caché LRU de tiles con límite de memoria
 - [ ] Zoom (ajustar al ancho o a la página, porcentajes) y rotación de la vista
 - [ ] Panel de miniaturas y panel de marcadores
+- [ ] Indicador de página con su etiqueta («iv (4 de 120)») e ir a una página por número o por etiqueta
 - [ ] Atajos de teclado (Ctrl+O, Ctrl+±, Inicio/Fin, etc.) y archivos recientes
 - [ ] Abrir un archivo desde la línea de comandos y arrastrando y soltando
 - [ ] Objetivos de rendimiento medidos: primera página en menos de 200 ms y scroll a 60 fps en un PDF de 1000 páginas

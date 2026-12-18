@@ -257,6 +257,24 @@ Antes de esta entrega diferían también `PDFBOX-3148-2-fuzzed` (el `/Pages`
 no está en la xref) y `poppler-937-0-fuzzed` (`/Kids` apunta a una sola
 página en lugar de a un array); ahora coinciden.
 
+### Resultados de M2, entrega 6
+
+| Etiquetas de página | Documentos |
+|---|---|
+| Con etiquetas | 24 (34 rangos) |
+| Con entradas inválidas | 2: `issue14847` (2 rangos que empiezan después de la última página) y `TAMReview` (la clave 0 repetida, con el mismo valor) |
+
+Contraste con pypdf 6.1 (`PdfReader.page_labels`, que da el número de
+página a las páginas sin rango): los 24 documentos con etiquetas son los
+mismos para los dos, y las 304 páginas de esos documentos tienen la misma
+etiqueta. Entre ellos está `bad-PageLabels`, con un prefijo UTF-16 y
+`/St 3` («X3», como espera pdf.js). poppler no tiene una herramienta que
+muestre las etiquetas.
+
+pypdf no sirve para el fixture `page-labels.pdf`: exige `/Limits` en los
+nodos intermedios del árbol, que pdfu no necesita porque recorre el árbol
+entero.
+
 ## Fuzzing
 
 ```sh
@@ -308,4 +326,19 @@ menos de 64 KiB), sin ningún fallo:
 | `open_document` | 3 min | 32 800 |
 
 libFuzzer marcó algunas entradas como lentas; ejecutadas solas tardan de 1
-a 25 ms (con AddressSanitizer), sin indicios de coste cuadrático.
+a 25 ms (con AddressSanitizer). Una de ellas sí escondía un coste
+cuadrático, que se encontró en la entrega 6 (ver abajo).
+
+### Cierre de M2 (entrega 6)
+
+Una entrada de `parse_file` tardaba 1,6 s con AddressSanitizer (140 ms en
+release, con 26 KiB): un object stream con un array sin cerrar, que el
+parser tolerante leía hasta el final de los datos una vez por cada objeto
+del stream. Ahora cada objeto acaba donde empieza el siguiente, como en
+poppler, y tarda 3 ms. Después, en Linux, con 936 semillas y sin ningún
+fallo ni entradas lentas:
+
+| Target | Tiempo | Ejecuciones |
+|---|---|---|
+| `open_document` (con etiquetas de página) | 15 min | 182 670 |
+| `parse_file` | 5 min | 55 600 (antes del arreglo, 30 500 en el mismo tiempo) |

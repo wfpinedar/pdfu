@@ -46,6 +46,7 @@ válidos): los versionados en git son la referencia.
 | `broken-xmp.pdf` | XMP que no es XML válido (prefijo `dc` sin declarar) y diccionario de información con título |
 | `outline.pdf` | Cuatro páginas con marcadores de dos niveles: destinos explícitos (`/Fit`, `/XYZ`, `/FitH`, `/FitR`), con nombre en string (árbol de nombres con `/Kids` y `/Limits`, valor `<< /D … >>`) y en nombre PDF (diccionario `/Dests` de PDF 1.1, con un nombre repetido en el árbol), acciones `URI`, `GoToR` y `Named`, un destino roto, color, estilo y un nivel plegado (`/Count` negativo) |
 | `broken-outline.pdf` | Marcadores con un `/Next` que vuelve al principio, un `/First` que apunta a un antecesor, un `/Next` a un objeto inexistente y 70 niveles de anidamiento |
+| `page-labels.pdf` | 36 páginas con etiquetas en un árbol de números de dos hojas, desordenado: romanos, decimales con prefijo y `/St`, letras que se repiten (`aa`, `bb`) con prefijo UTF-16, solo prefijo, `/St 0` y `/S` desconocido; 5 entradas inválidas (clave repetida, fuera de rango, negativa, de texto y valor que no es un diccionario) |
 | `lzw-libtiff.bin` | Datos LZW producidos por libtiff (no es un PDF). Lo genera [`lzw_libtiff.py`](lzw_libtiff.py), que necesita Pillow |
 
 Los cifrados los produce un cifrador independiente del descifrador de pdfu,

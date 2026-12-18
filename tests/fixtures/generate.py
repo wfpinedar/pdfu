@@ -924,6 +924,29 @@ def main():
     w.xref(b"/Size 94 /Root 1 0 R")
     w.save("broken-outline.pdf")
 
+    # Etiquetas de página en 36 páginas (objetos 10 a 45), con el árbol de
+    # números repartido en dos hojas y desordenado. Rangos: i–ii (romanos),
+    # «Cap. 5»–«Cap. 6» (con /St), «Anexo ñ-a» … «-z», «-aa», «-bb» (letras
+    # que se repiten, prefijo UTF-16), «Portada» (sin /S), MCMXCIX (/St 1999),
+    # «1» (/St 0, inválido) y «Z-» (/S desconocido). Entradas inválidas: el
+    # 2 repetido, 99 (no hay tantas páginas), -1, una clave de texto y un
+    # valor que no es un diccionario.
+    w = Writer()
+    pages = range(10, 46)
+    w.obj(1, b"<< /Type /Catalog /Pages 2 0 R /PageLabels 50 0 R >>")
+    w.obj(2, b"<< /Type /Pages /Kids [" + b" ".join(b"%d 0 R" % n for n in pages)
+             + b"] /Count %d /MediaBox [0 0 595 842] >>" % len(pages))
+    for number in pages:
+        w.obj(number, b"<< /Type /Page /Parent 2 0 R >>")
+    w.obj(50, b"<< /Kids [51 0 R 52 0 R] >>")
+    w.obj(51, b"<< /Limits [0 2] /Nums [0 << /Type /PageLabel /S /r >> 2 53 0 R] >>")
+    w.obj(52, b"<< /Nums [33 << /S /R /St 1999 >> 4 << /S /a /P " + utf16_text("Anexo ñ-")
+              + b" >> 32 << /P (Portada) >> 34 << /S /D /St 0 >> 35 << /S /Z /P (Z-) >> "
+              b"2 << /S /R >> 99 << /S /D >> -1 << /S /D >> (5) << /S /D >> 6 /NoEsDiccionario] >>")
+    w.obj(53, b"<< /S /D /St 5 /P (Cap. ) >>")
+    w.xref(b"/Size 54 /Root 1 0 R")
+    w.save("page-labels.pdf")
+
     # Manejador de seguridad que pdfu no soporta (certificados).
     w = Writer()
     one_page(w)
