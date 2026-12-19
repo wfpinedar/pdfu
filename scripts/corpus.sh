@@ -3,7 +3,9 @@
 #
 # Uso: scripts/corpus.sh fetch    descarga el corpus en corpus/ (unos 160 MB)
 #      scripts/corpus.sh run      lo recorre y exige el criterio de salida de M1
-#      scripts/corpus.sh render   dibuja todas sus páginas a 36 ppp (M3)
+#      scripts/corpus.sh render   dibuja todas sus páginas a 36 ppp y compara
+#                                 sus huellas con tests/render-fingerprints.tsv
+#                                 (UPDATE_FINGERPRINTS=1 las reescribe) (M3)
 #
 # Los PDFs cifrados se abren con las contraseñas del manifiesto de pruebas de
 # pdf.js y con las de PASSWORDS (publicadas en las pruebas de cada proyecto).
@@ -19,6 +21,8 @@ CORPUS_DIR="${CORPUS_DIR:-corpus}"
 MIN_OPEN_PERCENT="${MIN_OPEN_PERCENT:-99}"
 # Porcentaje mínimo de páginas (de los archivos abiertos) que deben dibujarse.
 MIN_RENDER_PERCENT="${MIN_RENDER_PERCENT:-99.5}"
+# Huellas de cada página dibujada: la regresión visual del corpus.
+FINGERPRINTS="tests/render-fingerprints.tsv"
 
 # nombre | repositorio | commit | rutas del sparse checkout (separadas por espacios)
 SOURCES=(
@@ -90,13 +94,18 @@ run() {
 render() {
   require_corpus
   password_args
+  local fingerprint_args=(--fingerprints "$FINGERPRINTS")
+  if [[ "${UPDATE_FINGERPRINTS:-}" == 1 ]]; then
+    fingerprint_args+=(--update-fingerprints)
+  fi
   cargo run --release --locked -p pdfu-render --example render_corpus -- \
-    --scale 0.5 --min-render-percent "$MIN_RENDER_PERCENT" "${PASSWORD_ARGS[@]}" "$CORPUS_DIR"
+    --scale 0.5 --min-render-percent "$MIN_RENDER_PERCENT" "${fingerprint_args[@]}" \
+    "${PASSWORD_ARGS[@]}" "$CORPUS_DIR"
 }
 
 case "${1:-}" in
   fetch) fetch ;;
   run) run ;;
   render) render ;;
-  *) sed -n '2,13p' "$0"; exit 2 ;;
+  *) sed -n '2,15p' "$0"; exit 2 ;;
 esac

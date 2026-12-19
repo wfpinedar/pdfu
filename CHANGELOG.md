@@ -67,6 +67,10 @@ el proyecto sigue [SemVer](https://semver.org/lang/es/).
 - `File::shared_bytes`, `File::password` (la contraseña aceptada, normalizada con SASLprep en R5/R6), `Document::shared_bytes` y `Document::password`, para que otros lectores (como hayro) usen los mismos bytes y la misma contraseña.
 - Pruebas de regresión visual de `pdfu-render` con imágenes de referencia y tolerancia (`PDFU_UPDATE_REFERENCES=1` para regenerarlas); fixture `render.pdf`.
 - `scripts/corpus.sh render` y ejemplo `render_corpus` de `pdfu-render`: dibuja todas las páginas del corpus y exige ≥99,5 % y ningún tamaño distinto del modelo; paso nuevo en el job `corpus` de la CI.
+- M3 (entrega 2): render por regiones (tiles). `RenderRequest` lleva una `region: Option<PixelRect>` en píxeles de la página completa; con región, la página puede medir hasta `MAX_PAGE_SIDE` (2^20 px por lado) y solo la región debe caber en `MAX_DIMENSION`. `page_pixel_size` da el tamaño de la página a una escala (el mismo redondeo para la vista y el motor), `PixelRect::tiles` la divide en tiles y `RenderRequest::new`/`with_region` construyen las peticiones.
+- Benchmarks de render (`cargo bench -p pdfu-render`): página sencilla y pesada a 72 y 150 ppp, primer render de un documento y un tile a 400 %; en el job de benchmarks de la CI.
+- Fuzz target `render_page`: las 3 primeras páginas a 64 px y una región de cada una.
+- Regresión visual del corpus: `scripts/corpus.sh render` compara una huella de cada página (luminancia 8 × 8 y color 2 × 2) con `tests/render-fingerprints.tsv`; `UPDATE_FINGERPRINTS=1` la regenera.
 
 ### Cambiado
 - `Effect::LoadDocument` de `pdfu-app` lleva la contraseña: `{ path, password }`; `load_document` la recibe.
@@ -85,6 +89,8 @@ el proyecto sigue [SemVer](https://semver.org/lang/es/).
 - Un `/Kids` que apunta a un solo nodo del árbol de páginas, en lugar de a un array, se lee como un array de un elemento, como en poppler.
 
 - Nueva variante `RenderError::Engine` para los fallos del motor de renderizado.
+- `RenderRequest` tiene un campo nuevo, `region`: se construye con `RenderRequest::new`. Nueva variante `RenderError::InvalidRegion`.
+- El ejemplo `render_corpus` exige que cada pixmap mida exactamente lo que da `page_pixel_size` (antes admitía 1 px de diferencia).
 
 ### Corregido
 - Coste cuadrático en object streams con objetos sin cerrar (lo encontró el fuzzing tras el parser tolerante): cada objeto se lee ahora solo hasta el offset del siguiente, como en poppler. Un archivo de 26 KiB pasaba de 140 ms a 3 ms.

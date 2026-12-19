@@ -8,17 +8,18 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 
 ## Dónde estamos
 
-> **Hito actual: M3, Renderizado v1 (🚧).** Entrega 1 hecha: pdfu dibuja
-> páginas con un adaptador de `hayro` (Rust puro) detrás del puerto
-> `PageRenderer` ([ADR 0010](docs/adr/0010-renderizado-con-hayro.md)), y
-> `pdfu render` las guarda en PNG. En el corpus se dibuja el 99,57 % de las
-> páginas (2306 de 2316) sin pánicos y sin discrepancias de tamaño con el
-> modelo; contra poppler, el 94,9 % de las primeras páginas difiere en menos
-> de 20 niveles de gris de media, y en los peores casos acierta hayro. Ver
+> **Hito actual: M4, Visor en la GUI (⏳).** M3 cerrado: pdfu dibuja páginas
+> con un adaptador de `hayro` (Rust puro) detrás del puerto `PageRenderer`
+> ([ADR 0010](docs/adr/0010-renderizado-con-hayro.md)), enteras o por
+> regiones (tiles), y `pdfu render` las guarda en PNG. En el corpus se dibuja
+> el 99,57 % de las páginas sin pánicos ni discrepancias de tamaño, y la
+> huella de cada una queda versionada como regresión visual (idéntica en
+> Windows y Linux). La página pesada de los benchmarks tarda 100–110 ms en
+> el primer render, por debajo del objetivo de M4. Ver
 > [docs/rendimiento.md](docs/rendimiento.md).
 >
-> **Siguiente paso:** entrega 2 de M3: render de regiones (tiles),
-> benchmarks y fuzz target del render, y regresión visual del corpus.
+> **Siguiente paso:** M4: scroll continuo con virtualización y un pool de
+> render con tiles y caché en la GUI.
 >
 > _Última actualización: 2026-12-18_
 
@@ -27,7 +28,7 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 | M0 | Fundaciones | ✅ | |
 | M1 | Capa sintáctica (parser propio) | ✅ | |
 | M2 | Modelo de documento | ✅ | |
-| M3 | Renderizado v1 | 🚧 | |
+| M3 | Renderizado v1 | ✅ | |
 | M4 | Visor en la GUI | ⏳ | |
 | M5 | Texto: extracción, búsqueda y selección | ⏳ | |
 | M6 | Distribución Linux | ⏳ | **v0.1 "Visor"** |
@@ -159,7 +160,7 @@ carga perezosa. Ver [ADR 0002](docs/adr/0002-parser-propio.md).
 **Criterio de salida:** número de páginas y metadatos correctos en todo el corpus.
 ✅ Cumplido el 2026-12-18: páginas iguales que `pdfinfo` en 1146 de 1148 archivos y metadatos en 2196 de 2203 campos (las diferencias, a favor de pdfu o ambiguas; ver [docs/rendimiento.md](docs/rendimiento.md)); 0 pánicos en el corpus; `open_document` 15 min (182 670 ejecuciones) y `parse_file` 5 min sin fallos.
 
-## M3 · Renderizado v1 🚧
+## M3 · Renderizado v1 ✅
 
 **Objetivo:** convertir páginas en píxeles con buena fidelidad.
 
@@ -173,19 +174,20 @@ carga perezosa. Ver [ADR 0002](docs/adr/0002-parser-propio.md).
 - [x] Pruebas de regresión visual: PNG de referencia con tolerancia (`PDFU_UPDATE_REFERENCES=1` para regenerarlas) sobre el fixture `render.pdf`
 - [x] `scripts/corpus.sh render` (también en CI): ≥99,5 % de páginas dibujadas y ningún tamaño distinto del modelo; comparación con poppler en todo el corpus
 
-**Entrega 2 ⏳**
-- [ ] Render de una región de la página (tiles) a escala arbitraria, para el visor de M4
-- [ ] Benchmarks de render (página sencilla y página pesada) y fuzz target `render_page`
-- [ ] Regresión visual del corpus: una huella perceptual por página guardada en el repositorio (sin redistribuir los PDFs) y comparada en CI
+**Entrega 2 ✅**
+- [x] Render de una región de la página (tiles) a escala arbitraria, para el visor de M4: `RenderRequest::with_region`, `PixelRect::tiles` y `page_pixel_size`; con regiones, la página puede medir hasta 2^20 px por lado. Los tiles cosidos reproducen la página entera (como mucho 1 nivel de diferencia)
+- [x] Benchmarks de render (página sencilla y pesada, primer render y un tile a 400 %) y fuzz target `render_page`
+- [x] Regresión visual del corpus: una huella por página (luminancia 8 × 8 y color 2 × 2) en `tests/render-fingerprints.tsv`, sin redistribuir los PDFs, comparada en CI por `scripts/corpus.sh render`
 
 **Criterio de salida:** ≥99,5 % de las páginas del corpus dibujadas sin pánicos ni discrepancias de tamaño, pruebas visuales dentro de la tolerancia y regresión visual del corpus estable.
+✅ Cumplido el 2026-12-18: 2306 de 2316 páginas (99,57 %), 0 pánicos, 0 discrepancias de tamaño; pruebas visuales y huellas del corpus idénticas en Windows y Linux (distancia máxima 0); `render_page` 11 min sin fallos. Las 10 páginas que no se dibujan son limitaciones de hayro documentadas en el [ADR 0010](docs/adr/0010-renderizado-con-hayro.md).
 
 ## M4 · Visor en la GUI ⏳
 
 **Objetivo:** un visor fluido para el uso diario.
 
 - [ ] Scroll continuo con virtualización (solo se renderizan las páginas visibles)
-- [ ] Hilo o pool de render con cancelación y prioridades, más caché LRU de tiles con límite de memoria
+- [ ] Hilo o pool de render con cancelación y prioridades, más caché LRU de tiles con límite de memoria. hayro no interrumpe una página a medias (algunas tardan segundos, [ADR 0010](docs/adr/0010-renderizado-con-hayro.md)): se descartan los resultados que ya no hacen falta
 - [ ] Zoom (ajustar al ancho o a la página, porcentajes) y rotación de la vista
 - [ ] Panel de miniaturas y panel de marcadores
 - [ ] Indicador de página con su etiqueta («iv (4 de 120)») e ir a una página por número o por etiqueta

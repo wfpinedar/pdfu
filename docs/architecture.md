@@ -50,7 +50,7 @@
 |---|---|---|
 | `pdfu-syntax` | M0–M2 | Lexer, objetos (parser tolerante, [ADR 0009](adr/0009-parser-tolerante.md)), xref, filtros, recuperación, descifrado ([ADR 0007](adr/0007-descifrado.md)) |
 | `pdfu-document` | M2 | Árbol de páginas, metadatos ([ADR 0008](adr/0008-metadatos-y-xmp.md)), marcadores, destinos y etiquetas de página |
-| `pdfu-render` | M3 | Puerto `PageRenderer` y su adaptador de hayro ([ADR 0010](adr/0010-renderizado-con-hayro.md)); tiles y caché |
+| `pdfu-render` | M3 | Puerto `PageRenderer`, geometría de páginas y tiles, y su adaptador de hayro ([ADR 0010](adr/0010-renderizado-con-hayro.md)) |
 | `pdfu-text` | M5 | Extracción de texto, búsqueda |
 | `pdfu-write` | M7 | Serialización, guardado completo e incremental |
 | `pdfu-ops` | M8 | Operaciones de páginas |

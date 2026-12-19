@@ -12,8 +12,18 @@ pdfu-document.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 png.workspace = true
 serde_json.workspace = true
+
+[[bench]]
+name = "render"
+harness = false
+
+# Las pruebas del módulo de huellas se ejecutan con `cargo test`.
+[[example]]
+name = "render_corpus"
+test = true
 
 [lints]
 workspace = true

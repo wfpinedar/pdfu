@@ -71,7 +71,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Ejecutar los benchmarks (modo rápido)
         run: |
-          cargo bench -p pdfu-syntax -p pdfu-document --bench syntax --bench document --locked -- --quick | tee bench.txt
+          cargo bench -p pdfu-syntax -p pdfu-document -p pdfu-render --bench syntax --bench document --bench render --locked -- --quick | tee bench.txt
           {
             echo '## Benchmarks (`--quick`)'
             echo '```'
@@ -146,7 +146,7 @@ jobs:
           seconds=${{ github.event_name == 'schedule' && 900 || 60 }}
           # Corpus semilla de los targets que abren archivos: los fixtures y
           # los PDFs pequeños del corpus externo, reales (y rotos).
-          for target in parse_file open_document; do
+          for target in parse_file open_document render_page; do
             mkdir -p "corpus/$target"
             cp ../tests/fixtures/*.pdf "corpus/$target/"
             find ../corpus -name '*.pdf' -not -path '*/.git/*' -size -64k \

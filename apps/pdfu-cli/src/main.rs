@@ -816,10 +816,7 @@ fn render(
     if !dpi.is_finite() || dpi <= 0.0 {
         bail!("invalid resolution {dpi} dpi");
     }
-    let request = RenderRequest {
-        page: PageIndex(u32::try_from(index)?),
-        scale: dpi / 72.0,
-    };
+    let request = RenderRequest::new(PageIndex(u32::try_from(index)?), dpi / 72.0);
     let pixmap = HayroRenderer::new()
         .render(document, &request)
         .with_context(|| format!("cannot render page {page}"))?;

@@ -43,13 +43,7 @@ fn render(page: u32, scale: f32) -> Pixmap {
     let path = fixture("render.pdf");
     let document = Document::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     HayroRenderer::new()
-        .render(
-            &document,
-            &RenderRequest {
-                page: PageIndex(page),
-                scale,
-            },
-        )
+        .render(&document, &RenderRequest::new(PageIndex(page), scale))
         .unwrap_or_else(|e| panic!("page {}: {e}", page + 1))
 }
 

@@ -49,6 +49,13 @@ Reglas del adaptador:
 - **Tamaños validados antes.** `hayro::render` convierte el tamaño a `u16`
   sin comprobarlo; el adaptador valida la escala y limita cada lado a
   `MAX_DIMENSION` (16 384 px) antes de llamar a hayro.
+- **Regiones por desplazamiento.** Una región (tile) se dibuja con la misma
+  transformación que la página entera más una traslación entera, en un
+  pixmap del tamaño de la región: los tiles encajan sin costuras (como mucho
+  1 nivel de diferencia por redondeo) y la página completa puede pasar de
+  `MAX_DIMENSION` (hasta `MAX_PAGE_SIDE`, 2^20 px). La geometría
+  (`page_pixel_size`, validación de regiones) es del crate, no del adaptador,
+  para que la vista y cualquier motor redondeen igual.
 
 ## Alternativas consideradas
 
@@ -74,6 +81,13 @@ Reglas del adaptador:
   contraseña del adjunto. En el corpus son 2 archivos
   (`auth-event-ef-open.pdf` y `encrypted-attachment.pdf`, que hayro da por
   inválido). Una prueba deja fijado este comportamiento.
+- **Sin cancelación ni límites de coste.** hayro no permite interrumpir una
+  página a medias ni acotar el tamaño de las imágenes que decodifica. Una
+  página puede tardar segundos a cualquier escala: `issue16263.pdf` dibuja 15
+  veces una máscara suave de 34 862 × 4332 px y tarda unos 4 s en release
+  (más de 25 s con AddressSanitizer en el fuzzer). El visor de M4 debe dibujar
+  fuera del hilo de la interfaz y descartar los resultados que ya no hagan
+  falta, en lugar de esperar a que una página acabe.
 - **Dependencias.** hayro añade 65 crates. Todos pasan `cargo-deny`
   (licencias Apache-2.0, MIT, BSD-3-Clause, Zlib y Unicode-3.0). El binario
   `pdfu` pasa a unos 10 MB.
@@ -85,8 +99,10 @@ Reglas del adaptador:
   obligan a reproducir sus avisos al distribuir binarios: **M6 debe incluir
   un archivo de avisos de terceros** (THIRD-PARTY-NOTICES) en los paquetes.
 - **Calidad medida.** `scripts/corpus.sh render` dibuja todo el corpus (en
-  CI también) y exige el 99,5 % de las páginas y ninguna discrepancia de
-  tamaño con el modelo. Las pruebas visuales de `pdfu-render` comparan
+  CI también) y exige el 99,5 % de las páginas, ninguna discrepancia de
+  tamaño con el modelo y que la huella de cada página (luminancia 8 × 8 y
+  color 2 × 2) coincida con la versionada en `tests/render-fingerprints.tsv`:
+  así una actualización de hayro que cambie el dibujo se nota y se revisa. Las pruebas visuales de `pdfu-render` comparan
   páginas de un fixture con imágenes de referencia, con tolerancia. Resultados
   y comparación con poppler: [docs/rendimiento.md](../rendimiento.md).
 - **Seguimiento de versiones.** hayro está en 0.x y cambia su API entre

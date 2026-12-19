@@ -6,12 +6,13 @@
 //! se piden por índice, que coincide con el de `pdfu-document` salvo en
 //! árboles de páginas dañados que cada lector recupera a su manera.
 //!
-//! El tamaño del pixmap lo decide `pdfu-document` ([`Page::size`] por la
-//! escala), y el dibujo de hayro se escala para llenarlo. Así la vista y el
-//! modelo nunca discrepan, se respeta `/UserUnit` (que hayro ignora) y en
-//! los recuadros degenerados manda el criterio de `pdfu-document`.
+//! El tamaño de la página lo decide `pdfu-document` ([`page_pixel_size`]), y
+//! el dibujo de hayro se escala para llenarlo. Así la vista y el modelo nunca
+//! discrepan, se respeta `/UserUnit` (que hayro ignora) y en los recuadros
+//! degenerados manda el criterio de `pdfu-document`. Una región se dibuja
+//! desplazando ese mismo dibujo, así que los tiles encajan sin costuras.
 //!
-//! [`Page::size`]: pdfu_document::Page::size
+//! [`page_pixel_size`]: crate::page_pixel_size
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,7 +27,8 @@ use hayro::vello_cpu::{RasterizerSettings, RenderContext, Resources, TargetInit}
 use hayro::{RenderCache, RenderSettings, render_into};
 use pdfu_document::Document;
 
-use crate::{MAX_DIMENSION, PageRenderer, Pixmap, RenderError, RenderRequest};
+use crate::geometry::plan;
+use crate::{PageRenderer, Pixmap, RenderError, RenderRequest};
 
 /// Lado mínimo, en puntos, del recorte de hayro para considerarlo no vacío
 /// (hayro trata como nulos los lados casi cero).
@@ -117,15 +119,8 @@ fn open(data: &Arc<[u8]>, password: Option<&str>) -> Result<Pdf, RenderError> {
 
 impl PageRenderer for HayroRenderer {
     fn render(&self, document: &Document, request: &RenderRequest) -> Result<Pixmap, RenderError> {
-        let scale = request.scale;
-        if !scale.is_finite() || scale <= 0.0 {
-            return Err(RenderError::InvalidScale(scale));
-        }
+        let plan = plan(document, request)?;
         let index = usize::try_from(request.page.0).unwrap_or(usize::MAX);
-        let Some(model_page) = document.page(index) else {
-            return Err(RenderError::PageOutOfRange(request.page));
-        };
-
         let pdf = self.pdf(document)?;
         let Some(page) = pdf.pages().get(index) else {
             return Err(RenderError::Engine(format!(
@@ -133,15 +128,6 @@ impl PageRenderer for HayroRenderer {
                 pdf.pages().len(),
                 index + 1
             )));
-        };
-        let (model_width, model_height) = model_page.size();
-        let width = pixels(model_width, scale);
-        let height = pixels(model_height, scale);
-        let (Some(width), Some(height)) = (width, height) else {
-            return Err(RenderError::InvalidSize {
-                width: size_hint(model_width, scale),
-                height: size_hint(model_height, scale),
-            });
         };
         // hayro recorta el dibujo a CropBox ∩ MediaBox tal como vienen en el
         // archivo. Si esa intersección es vacía (cajas nulas o disjuntas, que
@@ -158,13 +144,25 @@ impl PageRenderer for HayroRenderer {
         // vacío mide al menos 1 × 1.
         let (page_width, page_height) = page.render_dimensions();
 
+        let area = plan.area;
+        // Ya validados: la región mide entre 1 y MAX_DIMENSION (2^14) por lado.
+        let (Ok(width), Ok(height)) = (u16::try_from(area.width), u16::try_from(area.height))
+        else {
+            return Err(RenderError::InvalidSize {
+                width: area.width,
+                height: area.height,
+            });
+        };
+
         let rendered = catch_unwind(AssertUnwindSafe(|| {
-            // La página de hayro se escala al tamaño del modelo, redondeado a
-            // píxeles enteros.
-            let transform = Affine::scale_non_uniform(
-                f64::from(width) / f64::from(page_width),
-                f64::from(height) / f64::from(page_height),
-            ) * page.initial_transform(true).to_kurbo();
+            // La página de hayro se escala al tamaño del modelo (en píxeles
+            // enteros) y se desplaza para que la región quede en el origen.
+            let transform = Affine::translate((-f64::from(area.x), -f64::from(area.y)))
+                * Affine::scale_non_uniform(
+                    f64::from(plan.page_width) / f64::from(page_width),
+                    f64::from(plan.page_height) / f64::from(page_height),
+                )
+                * page.initial_transform(true).to_kurbo();
             let mut context = RenderContext::new(width, height);
             render_into(
                 page,
@@ -197,32 +195,6 @@ impl PageRenderer for HayroRenderer {
     }
 }
 
-/// Píxeles de un lado de `points` puntos a escala `scale`, redondeados: al
-/// menos 1 y como mucho [`MAX_DIMENSION`].
-fn pixels(points: f64, scale: f32) -> Option<u16> {
-    let pixels = (points * f64::from(scale)).round();
-    if !pixels.is_finite() || pixels > f64::from(MAX_DIMENSION) {
-        return None;
-    }
-    // Ya acotado a 0..=MAX_DIMENSION, que cabe en u16.
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "pixels está en 0..=MAX_DIMENSION"
-    )]
-    Some((pixels as u16).max(1))
-}
-
-/// Tamaño pedido, para el mensaje de error (saturado a `u32`).
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "solo informativo: `as` satura"
-)]
-fn size_hint(points: f64, scale: f32) -> u32 {
-    (points * f64::from(scale)).round() as u32
-}
-
 fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
     panic
         .downcast_ref::<&str>()
@@ -239,17 +211,5 @@ mod tests {
     fn renderer_can_be_shared_across_threads() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<HayroRenderer>();
-    }
-
-    #[test]
-    fn sizes_are_rounded_and_bounded() {
-        assert_eq!(pixels(612.0, 1.0), Some(612));
-        assert_eq!(pixels(612.0, 0.5), Some(306));
-        assert_eq!(pixels(100.4, 1.0), Some(100));
-        assert_eq!(pixels(0.1, 1.0), Some(1), "at least one pixel");
-        assert_eq!(pixels(16_384.0, 1.0), Some(16_384));
-        assert_eq!(pixels(16_385.0, 1.0), None);
-        assert_eq!(pixels(f64::MAX, 2.0), None);
-        assert_eq!(pixels(f64::NAN, 1.0), None);
     }
 }

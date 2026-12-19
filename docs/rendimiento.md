@@ -8,6 +8,7 @@ se rompa con PDFs reales. Ninguna versiona archivos grandes en el repositorio.
 ```sh
 cargo bench -p pdfu-syntax                      # capa sintáctica (~2 min)
 cargo bench -p pdfu-document                    # modelo de documento
+cargo bench -p pdfu-render                      # renderizado (hayro)
 cargo bench -p pdfu-syntax -- --quick           # rápido, menos preciso
 cargo bench -p pdfu-syntax -- open/             # solo un grupo
 ```
@@ -32,6 +33,17 @@ En [pdfu-document](../crates/pdfu-document/benches/document.rs),
 `open-document/1000` y `open-document/10000`: `Document::from_bytes` (xref,
 catálogo y árbol de páginas completo) con árboles equilibrados de nodos de 10
 hijos, cuyas páginas heredan `MediaBox` y `Resources` de la raíz.
+
+En [pdfu-render](../crates/pdfu-render/benches/render.rs), con la primera
+página de `tests/fixtures/render.pdf` (`simple`: formas, texto, una imagen en
+línea) y una página generada (`heavy`: 2000 curvas, 200 rectángulos
+semitransparentes, 60 líneas de texto y una imagen de 256 × 256):
+
+| Grupo | Qué mide |
+|---|---|
+| `render-page/*` | Dibujar la página ya leída a 72 y 150 ppp |
+| `first-render/*` | Abrir el documento (pdfu y hayro) y dibujar la primera página a 150 ppp: lo que tarda el visor en enseñar algo |
+| `render-tile/heavy-400%` | Un tile de 256 × 256 del centro de la página pesada a 400 % |
 
 Para comparar un cambio, `criterion` guarda una línea base con nombre:
 
@@ -63,6 +75,24 @@ usa `decode/flate` (que casi nunca cambia) como control del ruido.
 | `decode/flate` | 839 µs (1.2 GiB/s) |
 | `open-document/1000` | 2.8 ms |
 | `open-document/10000` | 26.4 ms |
+
+Renderizado (M3, entrega 2), sin `--quick`, en la misma máquina con
+Windows y con Linux (WSL 2):
+
+| Benchmark | Windows | Linux |
+|---|---|---|
+| `render-page/simple/72dpi` | 178 µs | 97 µs |
+| `render-page/simple/150dpi` | 378 µs | 195 µs |
+| `render-page/heavy/72dpi` | 63.4 ms | 43.8 ms |
+| `render-page/heavy/150dpi` | 110 ms | 99.7 ms |
+| `first-render/simple` | 406 µs | 238 µs |
+| `first-render/heavy` | 110 ms | 100 ms |
+| `render-tile/heavy-400%` | 13.9 ms | 11.0 ms |
+
+El primer render de la página pesada queda por debajo del objetivo de M4
+(primera página en menos de 200 ms), y un tile a 400 % cuesta unas 8 veces
+menos que la página entera a 150 ppp: con zoom alto, el visor puede dibujar
+solo los tiles visibles.
 
 ## Corpus externo de regresión
 
@@ -332,6 +362,21 @@ cuál acierta. 6 páginas difieren en tamaño en más de 1 px: las 3 con
 (`issue19484_1`, `issue19484_2`, `unreadablemetadata`) y pdfu sustituye
 como pdf.js.
 
+### Resultados de M3, entrega 2 (regresión visual del corpus)
+
+`scripts/corpus.sh render` compara ahora la huella de cada página dibujada
+(luminancia media de una rejilla de 8 × 8 y color medio de una de 2 × 2, 76
+bytes) con [`tests/render-fingerprints.tsv`](../tests/render-fingerprints.tsv).
+Falla si una página cambia de tamaño, se aleja más de 8 niveles en algún
+byte, deja de dibujarse o aparece sin huella. El archivo ocupa 460 KB (unos
+88 KB comprimido en git) y no contiene ninguna imagen de los PDFs.
+
+Las huellas se generaron en Windows y en Linux coinciden exactamente
+(distancia máxima 0 en las 2306 páginas): el margen de 8 niveles queda para
+diferencias de antialiasing entre CPUs. Las pruebas del módulo comprueban que
+un bloque negro de 40 × 40 en una página de 80 × 80 se detecta, que un píxel
+suelto no, y que un rojo y un verde de la misma luminancia se distinguen.
+
 ## Fuzzing
 
 ```sh
@@ -407,3 +452,15 @@ Linux con 937 semillas y sin ningún fallo: `parse_file` 2 min (19 970
 ejecuciones) y `open_document` 5 min (65 130). El renderizado aún no tiene
 fuzz target propio (entrega 2); los pánicos de hayro se capturan y en el
 corpus no hay ninguno.
+
+### Cierre de M3 (entrega 2)
+
+Fuzz target nuevo, `render_page`: dibuja las 3 primeras páginas a 64 px y
+una región de cada una. En Linux, con 937 semillas, 11 min (7707
+ejecuciones) sin ningún fallo de pdfu ni pánicos de hayro. Las entradas más
+lentas son de hayro, no bucles: variantes de `issue16263` (la máscara de
+34 862 × 4332 px, unos 4 s en release y hasta 54 s con AddressSanitizer) y
+una imagen JBIG2 corrupta de 399 × 400 (0,7 s en release). Por eso las
+pasadas locales usan `-timeout=120`; en la CI rige el valor por defecto de
+libFuzzer (20 min). Una primera pasada se invalidó porque el equipo se
+suspendió (libFuzzer midió un «timeout» de 5749 s en una pasada de 10 min).

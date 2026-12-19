@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use pdfu_document::Document;
 use pdfu_render::{
-    HayroRenderer, MAX_DIMENSION, PageIndex, PageRenderer, Pixmap, RenderError, RenderRequest,
+    HayroRenderer, MAX_DIMENSION, MAX_PAGE_SIDE, PageIndex, PageRenderer, PixelRect, Pixmap,
+    RenderError, RenderRequest, page_pixel_size,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -24,10 +25,7 @@ fn open_with_password(name: &str, password: &str) -> Document {
 }
 
 fn request(page: u32, scale: f32) -> RenderRequest {
-    RenderRequest {
-        page: PageIndex(page),
-        scale,
-    }
+    RenderRequest::new(PageIndex(page), scale)
 }
 
 /// Hay algún píxel que no es blanco: la página tiene algo dibujado.
@@ -191,4 +189,166 @@ fn parallel_renders_match_sequential_ones() {
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
     assert_eq!(sequential, parallel);
+}
+
+/// Une los tiles en un pixmap del tamaño de la página.
+fn stitch(width: u32, height: u32, tiles: &[(PixelRect, Pixmap)]) -> Pixmap {
+    let row = width as usize * 4;
+    let mut data = vec![0; row * height as usize];
+    for (rect, tile) in tiles {
+        assert_eq!((tile.width(), tile.height()), (rect.width, rect.height));
+        let tile_row = rect.width as usize * 4;
+        for (y, line) in tile.data().chunks_exact(tile_row).enumerate() {
+            let start = (rect.y as usize + y) * row + rect.x as usize * 4;
+            data[start..start + tile_row].copy_from_slice(line);
+        }
+    }
+    Pixmap::from_rgba(width, height, data).unwrap_or_else(|e| panic!("stitched page: {e}"))
+}
+
+/// Mayor diferencia de un canal entre dos pixmaps del mismo tamaño.
+fn max_difference(a: &Pixmap, b: &Pixmap) -> u8 {
+    a.data()
+        .iter()
+        .zip(b.data())
+        .map(|(x, y)| x.abs_diff(*y))
+        .max()
+        .unwrap_or(0)
+}
+
+#[test]
+fn tiles_stitch_into_the_full_page() {
+    let document = open("render.pdf");
+    let renderer = HayroRenderer::new();
+    for page in 0..4 {
+        // Una escala que no da píxeles enteros en los bordes de los tiles.
+        for scale in [1.0_f32, 1.37] {
+            let full = renderer.render(&document, &request(page, scale)).unwrap();
+            let (width, height) = page_pixel_size(&document, PageIndex(page), scale).unwrap();
+            assert_eq!((full.width(), full.height()), (width, height));
+            let tiles: Vec<(PixelRect, Pixmap)> = PixelRect::tiles(width, height, 64)
+                .map(|rect| {
+                    let tile = renderer
+                        .render(&document, &request(page, scale).with_region(rect))
+                        .unwrap();
+                    (rect, tile)
+                })
+                .collect();
+            assert!(tiles.len() > 1);
+            let stitched = stitch(width, height, &tiles);
+            // A escala 1 coinciden exactamente; con escalas fraccionarias el
+            // desplazamiento cambia el redondeo de algún canal en 1 nivel.
+            let difference = max_difference(&full, &stitched);
+            assert!(
+                difference <= 1,
+                "page {} at {scale}: tiles differ by {difference}",
+                page + 1
+            );
+        }
+    }
+}
+
+#[test]
+fn regions_allow_pages_larger_than_one_pixmap() {
+    let document = open("minimal.pdf");
+    let renderer = HayroRenderer::new();
+    // 2304 ppp: 19 584 × 25 344 px, más que MAX_DIMENSION.
+    let scale = 32.0;
+    let (width, height) = page_pixel_size(&document, PageIndex(0), scale).unwrap();
+    assert_eq!((width, height), (19_584, 25_344));
+    assert_eq!(
+        renderer.render(&document, &request(0, scale)),
+        Err(RenderError::InvalidSize { width, height })
+    );
+    // La esquina inferior derecha y la línea de texto (72, 720 pt, que a esta
+    // escala queda en x ≥ 2304, y ≈ (792 − 720) × 32 = 2304).
+    let corner = PixelRect {
+        x: width - 100,
+        y: height - 50,
+        width: 100,
+        height: 50,
+    };
+    let tile = renderer
+        .render(&document, &request(0, scale).with_region(corner))
+        .unwrap();
+    assert_eq!((tile.width(), tile.height()), (100, 50));
+    assert!(!has_ink(&tile), "the corner of the page is blank");
+    let text = PixelRect {
+        x: 2304,
+        y: 1600,
+        width: 4096,
+        height: 1024,
+    };
+    let tile = renderer
+        .render(&document, &request(0, scale).with_region(text))
+        .unwrap();
+    assert!(has_ink(&tile), "the text is drawn");
+}
+
+#[test]
+fn invalid_regions_are_rejected() {
+    let document = open("render.pdf");
+    let renderer = HayroRenderer::new();
+    let (page_width, page_height) = (200, 200);
+    let regions = [
+        PixelRect {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 10,
+        },
+        PixelRect {
+            x: 0,
+            y: 0,
+            width: 10,
+            height: 0,
+        },
+        PixelRect {
+            x: 150,
+            y: 0,
+            width: 51,
+            height: 10,
+        },
+        PixelRect {
+            x: 0,
+            y: 200,
+            width: 1,
+            height: 1,
+        },
+        PixelRect {
+            x: u32::MAX,
+            y: 0,
+            width: 2,
+            height: 2,
+        },
+    ];
+    for region in regions {
+        assert_eq!(
+            renderer.render(&document, &request(0, 1.0).with_region(region)),
+            Err(RenderError::InvalidRegion {
+                region,
+                page_width,
+                page_height
+            }),
+            "{region:?}"
+        );
+    }
+    // Una región mayor que MAX_DIMENSION, aunque quepa en la página.
+    let scale = 100.0;
+    let region = PixelRect::sized(MAX_DIMENSION + 1, 10);
+    assert!(matches!(
+        renderer.render(&document, &request(0, scale).with_region(region)),
+        Err(RenderError::InvalidRegion { .. })
+    ));
+    // Una página mayor que MAX_PAGE_SIDE no se puede dibujar ni por regiones.
+    // 200 pt × 10 486 = 2 097 200 px, el doble de MAX_PAGE_SIDE.
+    let scale = 10_486.0;
+    assert!(200.0 * f64::from(scale) > 2.0 * f64::from(MAX_PAGE_SIDE) - 1.0);
+    assert!(matches!(
+        renderer.render(
+            &document,
+            &request(0, scale).with_region(PixelRect::sized(1, 1))
+        ),
+        Err(RenderError::InvalidSize { .. })
+    ));
 }

@@ -3,14 +3,19 @@
 //! tiempos. Con `--out DIR` guarda además cada página en PNG, para
 //! compararla con otro renderizador.
 //!
-//! Termina con error si alguna página no mide lo que dice `pdfu-document` o
+//! Con `--fingerprints ARCHIVO` compara además la huella de cada página
+//! (ver [`fingerprint`]) con las guardadas, o las reescribe si se añade
+//! `--update-fingerprints`: es la regresión visual del corpus.
+//!
+//! Termina con error si alguna página no mide lo que dice `pdfu-document`,
 //! si el porcentaje de páginas dibujadas queda por debajo de
-//! `--min-render-percent`. Normalmente se usa a través de
-//! `scripts/corpus.sh render`.
+//! `--min-render-percent` o si las huellas no coinciden. Normalmente se usa a
+//! través de `scripts/corpus.sh render`.
 //!
 //! ```sh
 //! cargo run --release -p pdfu-render --example render_corpus -- \
 //!     [--scale 0.5] [--pages N] [--out DIR] [--min-render-percent P] \
+//!     [--fingerprints ARCHIVO [--update-fingerprints]] \
 //!     [--passwords manifiesto.json] [--password ARCHIVO=CONTRASEÑA] DIR...
 //! ```
 #![allow(
@@ -27,8 +32,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+mod fingerprint;
+
+use fingerprint::{Entry, Fingerprint};
 use pdfu_document::Document;
-use pdfu_render::{HayroRenderer, PageIndex, PageRenderer, Pixmap, RenderError, RenderRequest};
+use pdfu_render::{
+    HayroRenderer, PageIndex, PageRenderer, Pixmap, RenderError, RenderRequest, page_pixel_size,
+};
 
 type Passwords = std::collections::HashMap<String, String>;
 
@@ -37,6 +47,8 @@ struct Args {
     max_pages: usize,
     min_percent: f64,
     out: Option<PathBuf>,
+    fingerprints: Option<PathBuf>,
+    update_fingerprints: bool,
     passwords: Passwords,
     dirs: Vec<PathBuf>,
 }
@@ -47,9 +59,11 @@ struct Report {
     /// `None` si `pdfu-document` no lo abre (no es asunto del renderizador).
     pages: Option<usize>,
     rendered: usize,
-    /// Páginas cuyo pixmap no mide lo que dice `pdfu-document` (más de un
-    /// píxel de diferencia): el motor y el modelo ven páginas distintas.
+    /// Páginas cuyo pixmap no mide lo que dice `page_pixel_size`: el motor y
+    /// el modelo ven páginas distintas.
     size_mismatches: Vec<usize>,
+    /// Tamaño y huella de cada página dibujada (índice desde 0).
+    prints: Vec<(usize, Entry)>,
     errors: Vec<(usize, RenderError)>,
     elapsed: Duration,
 }
@@ -96,6 +110,9 @@ fn main() -> ExitCode {
         );
         ok = false;
     }
+    if let Some(path) = &args.fingerprints {
+        ok &= check_fingerprints(&reports, &args, path);
+    }
     if ok {
         ExitCode::SUCCESS
     } else {
@@ -116,6 +133,8 @@ fn parse_args() -> Result<Args, String> {
         max_pages: usize::MAX,
         min_percent: 0.0,
         out: None,
+        fingerprints: None,
+        update_fingerprints: false,
         passwords: Passwords::new(),
         dirs: Vec::new(),
     };
@@ -141,6 +160,8 @@ fn parse_args() -> Result<Args, String> {
                     .parse()
                     .map_err(|_| format!("porcentaje inválido: {text}"))?;
             }
+            "--fingerprints" => parsed.fingerprints = Some(PathBuf::from(value()?)),
+            "--update-fingerprints" => parsed.update_fingerprints = true,
             "--out" => parsed.out = Some(PathBuf::from(value()?)),
             "--passwords" => {
                 let path = value()?;
@@ -160,6 +181,9 @@ fn parse_args() -> Result<Args, String> {
     }
     if parsed.dirs.is_empty() {
         return Err("indica al menos un directorio".into());
+    }
+    if parsed.update_fingerprints && parsed.fingerprints.is_none() {
+        return Err("--update-fingerprints necesita --fingerprints ARCHIVO".into());
     }
     Ok(parsed)
 }
@@ -240,24 +264,24 @@ fn render_file(path: &Path, args: &Args) -> Report {
         pages: document.as_ref().map(Document::page_count),
         rendered: 0,
         size_mismatches: Vec::new(),
+        prints: Vec::new(),
         errors: Vec::new(),
         elapsed: Duration::ZERO,
     };
     if let Some(document) = &document {
         let renderer = HayroRenderer::new();
         for index in 0..document.page_count().min(args.max_pages) {
-            let request = RenderRequest {
-                page: PageIndex(u32::try_from(index).unwrap_or(u32::MAX)),
-                scale: args.scale,
-            };
+            let page = PageIndex(u32::try_from(index).unwrap_or(u32::MAX));
+            let request = RenderRequest::new(page, args.scale);
             match renderer.render(document, &request) {
                 Ok(pixmap) => {
                     report.rendered += 1;
-                    if let Some(page) = document.page(index)
-                        && !same_size(page.size(), args.scale, &pixmap)
-                    {
+                    let size = (pixmap.width(), pixmap.height());
+                    if page_pixel_size(document, page, args.scale).ok() != Some(size) {
                         report.size_mismatches.push(index);
                     }
+                    let fingerprint = Fingerprint::of(&pixmap);
+                    report.prints.push((index, Entry { size, fingerprint }));
                     if let Some(out) = &args.out {
                         save(&pixmap, &out.join(png_name(path, index)));
                     }
@@ -270,12 +294,101 @@ fn render_file(path: &Path, args: &Args) -> Report {
     report
 }
 
-/// El pixmap mide lo que la página de `pdfu-document` a esa escala, con un
-/// píxel de margen por el redondeo.
-fn same_size((width, height): (f64, f64), scale: f32, pixmap: &Pixmap) -> bool {
-    let close =
-        |points: f64, pixels: u32| (points * f64::from(scale) - f64::from(pixels)).abs() <= 1.0;
-    close(width, pixmap.width()) && close(height, pixmap.height())
+/// Ruta de `path` relativa al directorio del corpus que la contiene, con `/`
+/// como separador en todos los sistemas.
+fn corpus_key(path: &Path, dirs: &[PathBuf]) -> String {
+    let relative = dirs
+        .iter()
+        .find_map(|dir| path.strip_prefix(dir).ok())
+        .unwrap_or(path);
+    let parts: Vec<String> = relative
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    parts.join("/")
+}
+
+/// Compara (o reescribe) las huellas. Devuelve si todo está en orden.
+fn check_fingerprints(reports: &[Report], args: &Args, path: &Path) -> bool {
+    let actual: fingerprint::Store = reports
+        .iter()
+        .flat_map(|report| {
+            let key = corpus_key(&report.path, &args.dirs);
+            report
+                .prints
+                .iter()
+                .map(move |(index, entry)| ((key.clone(), index + 1), *entry))
+        })
+        .collect();
+    if args.update_fingerprints {
+        return match fingerprint::write(path, args.scale, &actual) {
+            Ok(()) => {
+                println!(
+                    "\nHuellas: {} páginas escritas en {}",
+                    actual.len(),
+                    path.display()
+                );
+                true
+            }
+            Err(error) => {
+                println!("\nFALLO: {}: {error}", path.display());
+                false
+            }
+        };
+    }
+    let expected = match fingerprint::read(path, args.scale) {
+        Ok(expected) => expected,
+        Err(error) => {
+            println!("\nFALLO: {error}");
+            return false;
+        }
+    };
+    let comparison = fingerprint::compare(&expected, &actual);
+    println!(
+        "\nHuellas: {} páginas comparadas, distancia máxima {} (tolerancia {})",
+        comparison.matched,
+        comparison.max_distance,
+        fingerprint::TOLERANCE
+    );
+    let show = |title: &str, keys: &mut dyn Iterator<Item = String>| {
+        let keys: Vec<String> = keys.collect();
+        if !keys.is_empty() {
+            println!("  {title}: {}", keys.len());
+            for key in keys.iter().take(20) {
+                println!("    {key}");
+            }
+        }
+    };
+    show(
+        "cambiadas",
+        &mut comparison
+            .changed
+            .iter()
+            .map(|((file, page), why)| format!("{file} p. {page}: {why}")),
+    );
+    show(
+        "ya no se dibujan",
+        &mut comparison
+            .lost
+            .iter()
+            .map(|(file, page)| format!("{file} p. {page}")),
+    );
+    show(
+        "nuevas",
+        &mut comparison
+            .new
+            .iter()
+            .map(|(file, page)| format!("{file} p. {page}")),
+    );
+    if comparison.is_clean() {
+        true
+    } else {
+        println!(
+            "\nFALLO: las huellas no coinciden. Si el cambio es intencionado, revisa \
+             las páginas y regenera: UPDATE_FINGERPRINTS=1 scripts/corpus.sh render"
+        );
+        false
+    }
 }
 
 /// `archivo-N.png`, con N desde 1, como `pdftoppm`.

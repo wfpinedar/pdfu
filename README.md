@@ -3,10 +3,10 @@
 Utilidad PDF de escritorio (ver, organizar, anotar, rellenar, firmar…) escrita
 en **Rust puro**: Rápida, segura en memoria y pensada primero para **Linux** algún dia multiplataforma.
 
-> **Estado:** hitos M0 a M2 terminados y M3 en curso. Lee PDFs reales
-> (también cifrados o dañados), muestra sus páginas, metadatos, marcadores,
-> destinos y etiquetas de página, y ya dibuja las páginas en PNG desde la CLI
-> (con `hayro`); la GUI aún no las muestra (M4).
+> **Estado:** hitos M0 a M3 terminados. Lee PDFs reales (también cifrados
+> o dañados), muestra sus páginas, metadatos, marcadores, destinos y
+> etiquetas de página, y dibuja las páginas (enteras o por tiles, con
+> `hayro`); `pdfu render` las guarda en PNG. La GUI aún no las muestra (M4).
 > Progreso detallado en [ROADMAP.md](ROADMAP.md).
 
 ## Estructura
