@@ -71,6 +71,20 @@ el proyecto sigue [SemVer](https://semver.org/lang/es/).
 - Benchmarks de render (`cargo bench -p pdfu-render`): página sencilla y pesada a 72 y 150 ppp, primer render de un documento y un tile a 400 %; en el job de benchmarks de la CI.
 - Fuzz target `render_page`: las 3 primeras páginas a 64 px y una región de cada una.
 - Regresión visual del corpus: `scripts/corpus.sh render` compara una huella de cada página (luminancia 8 × 8 y color 2 × 2) con `tests/render-fingerprints.tsv`; `UPDATE_FINGERPRINTS=1` la regenera.
+- M4 (entrega 1): visor de páginas en la GUI ([ADR 0011](docs/adr/0011-arquitectura-del-visor.md)).
+  - Scroll continuo por tiles de 512 px, con zoom (ajustar al ancho o a la página, del 10 % al 3200 %) y HiDPI.
+  - Indicador de página con su etiqueta; ir a una página por etiqueta o por número.
+  - Atajos de teclado.
+  - Abrir arrastrando el archivo o con `pdfu-gui archivo.pdf`.
+- `pdfu_render::pool::RenderPool`: hilos de render con una cola que `submit` sustituye entera. Lo que está en marcha termina y no se repite. Los pánicos del motor se entregan como `RenderError::Engine`.
+- `pdfu_app::viewer`:
+  - maquetación continua (`Layout`, `PageSizes`, `Zoom`);
+  - planificación de tiles por prioridad (`TileKey`);
+  - caché LRU con presupuesto de memoria (`TileCache`);
+  - navegación (`Navigation`, ir a una página por texto);
+  - `Viewer::placed_tiles` para dibujarlos.
+- Acciones nuevas en `pdfu-app`: `Scrolled`, `Resized`, `ScaleFactorChanged`, `ZoomIn`, `ZoomOut`, `SetZoom`, `Navigate`, `GoToPage` y `TileRendered`.
+- Efectos nuevos en `pdfu-app`: `Render(RenderTiles)`, `CancelRendering`, `ScrollTo` y `Batch`, con `Effect::batch` y `Effect::into_vec`.
 
 ### Cambiado
 - `Effect::LoadDocument` de `pdfu-app` lleva la contraseña: `{ path, password }`; `load_document` la recibe.
@@ -91,6 +105,9 @@ el proyecto sigue [SemVer](https://semver.org/lang/es/).
 - Nueva variante `RenderError::Engine` para los fallos del motor de renderizado.
 - `RenderRequest` tiene un campo nuevo, `region`: se construye con `RenderRequest::new`. Nueva variante `RenderError::InvalidRegion`.
 - El ejemplo `render_corpus` exige que cada pixmap mida exactamente lo que da `page_pixel_size` (antes admitía 1 px de diferencia).
+- `Effect` ya no implementa `Eq` (los desplazamientos son `f32`). Abrir otro documento cancela los tiles pendientes del anterior, y uno recién abierto devuelve la vista al principio (`Effect::ScrollTo`).
+- La GUI lee el documento en un hilo propio, no en el ejecutor de iced.
+- iced con la característica `image-without-codecs` (widget de imagen para píxeles ya decodificados, sin decodificadores de PNG ni JPEG).
 
 ### Corregido
 - Coste cuadrático en object streams con objetos sin cerrar (lo encontró el fuzzing tras el parser tolerante): cada objeto se lee ahora solo hasta el offset del siguiente, como en poppler. Un archivo de 26 KiB pasaba de 140 ms a 3 ms.

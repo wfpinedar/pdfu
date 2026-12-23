@@ -18,10 +18,19 @@ algo demostrable (CLI o GUI) y cumpliendo la *Definition of Done* de
 > el primer render, por debajo del objetivo de M4. Ver
 > [docs/rendimiento.md](docs/rendimiento.md).
 >
-> **Siguiente paso:** M4: scroll continuo con virtualización y un pool de
-> render con tiles y caché en la GUI.
+> **M4, entrega 1 ✅:** la GUI ya muestra los documentos.
+> - Scroll continuo en el que solo se dibujan los tiles cercanos a la vista.
+> - Un pool de render que descarta lo que deja de hacer falta.
+> - Caché LRU de tiles con memoria acotada.
+> - Zoom con atajos e ir a una página por número o etiqueta.
+> - Abrir un archivo arrastrándolo o desde la línea de comandos.
 >
-> _Última actualización: 2026-12-18_
+> Ver el [ADR 0011](docs/adr/0011-arquitectura-del-visor.md).
+>
+> **Siguiente paso:** M4, entrega 2. Miniaturas y marcadores, rotación de la
+> vista, archivos recientes y medir los objetivos de rendimiento.
+>
+> _Última actualización: 2026-12-22_
 
 | Hito | Nombre | Estado | Versión |
 |---|---|---|---|
@@ -186,13 +195,22 @@ carga perezosa. Ver [ADR 0002](docs/adr/0002-parser-propio.md).
 
 **Objetivo:** un visor fluido para el uso diario.
 
-- [ ] Scroll continuo con virtualización (solo se renderizan las páginas visibles)
-- [ ] Hilo o pool de render con cancelación y prioridades, más caché LRU de tiles con límite de memoria. hayro no interrumpe una página a medias (algunas tardan segundos, [ADR 0010](docs/adr/0010-renderizado-con-hayro.md)): se descartan los resultados que ya no hacen falta
-- [ ] Zoom (ajustar al ancho o a la página, porcentajes) y rotación de la vista
+**Decisión:** el núcleo (`pdfu_app::viewer`) decide la maquetación, el zoom y qué tiles pedir; la GUI solo traduce. Los tiles se dibujan en un `RenderPool` con una cola que se sustituye entera ([ADR 0011](docs/adr/0011-arquitectura-del-visor.md)).
+
+**Entrega 1 ✅**
+- [x] Scroll continuo con virtualización: solo se crean widgets para las páginas cercanas a la vista y solo se dibujan los tiles visibles y la precarga
+- [x] Pool de render (`pdfu_render::pool::RenderPool`) con prioridades: primero los tiles visibles, del centro hacia fuera, y luego la precarga. Cancela descartando de la cola lo que deja de hacer falta, porque hayro no interrumpe una página a medias ([ADR 0010](docs/adr/0010-renderizado-con-hayro.md))
+- [x] Caché LRU de tiles con límite de memoria (256 MiB). Al cambiar el zoom, los tiles de la escala anterior se ven escalados hasta que llegan los nuevos
+- [x] Zoom: ajustar al ancho, ajustar a la página y porcentajes del 10 % al 3200 %, anclado al centro de la vista. HiDPI a resolución nativa
+- [x] Indicador de página con su etiqueta («iv (4 de 120)»); ir a una página por etiqueta o por número
+- [x] Atajos de teclado: Ctrl+O, Ctrl+± y Ctrl+0/1/2 (página, 100 %, ancho), Inicio/Fin y RePág/AvPág
+- [x] Abrir un archivo desde la línea de comandos (`pdfu-gui archivo.pdf`) o arrastrándolo a la ventana
+- [x] Las páginas que el motor no puede dibujar muestran la causa en su lugar
+
+**Entrega 2**
 - [ ] Panel de miniaturas y panel de marcadores
-- [ ] Indicador de página con su etiqueta («iv (4 de 120)») e ir a una página por número o por etiqueta
-- [ ] Atajos de teclado (Ctrl+O, Ctrl+±, Inicio/Fin, etc.) y archivos recientes
-- [ ] Abrir un archivo desde la línea de comandos y arrastrando y soltando
+- [ ] Rotación de la vista y archivos recientes
+- [ ] Zoom con Ctrl + rueda del ratón
 - [ ] Objetivos de rendimiento medidos: primera página en menos de 200 ms y scroll a 60 fps en un PDF de 1000 páginas
 
 ## M5 · Texto: extracción, búsqueda y selección ⏳

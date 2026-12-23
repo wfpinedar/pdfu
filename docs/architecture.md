@@ -50,7 +50,7 @@
 |---|---|---|
 | `pdfu-syntax` | M0–M2 | Lexer, objetos (parser tolerante, [ADR 0009](adr/0009-parser-tolerante.md)), xref, filtros, recuperación, descifrado ([ADR 0007](adr/0007-descifrado.md)) |
 | `pdfu-document` | M2 | Árbol de páginas, metadatos ([ADR 0008](adr/0008-metadatos-y-xmp.md)), marcadores, destinos y etiquetas de página |
-| `pdfu-render` | M3 | Puerto `PageRenderer`, geometría de páginas y tiles, y su adaptador de hayro ([ADR 0010](adr/0010-renderizado-con-hayro.md)) |
+| `pdfu-render` | M3 | Puerto `PageRenderer`, geometría de páginas y tiles, y su adaptador de hayro ([ADR 0010](adr/0010-renderizado-con-hayro.md)); pool de render con cola sustituible (M4, [ADR 0011](adr/0011-arquitectura-del-visor.md)) |
 | `pdfu-text` | M5 | Extracción de texto, búsqueda |
 | `pdfu-write` | M7 | Serialización, guardado completo e incremental |
 | `pdfu-ops` | M8 | Operaciones de páginas |
@@ -61,11 +61,27 @@
 Un crate nuevo solo se crea cuando hace falta (no por adelantado) y su
 dirección de dependencias se refleja en esta tabla.
 
-## Concurrencia (a partir de M4)
+## Concurrencia (M4)
 
-- El hilo de la UI nunca bloquea: toda la E/S y el renderizado van en tareas o hilos de trabajo.
+- El hilo de la UI nunca bloquea. El documento se lee en un hilo propio y
+  las páginas se dibujan en `pdfu_render::pool::RenderPool`.
 - `Document` es `Clone` barato (bytes en `Arc<[u8]>`) para compartirlo entre hilos.
-- Las peticiones de render llevan prioridad (página visible > adyacentes > miniaturas) y se pueden cancelar.
+- El núcleo pide los tiles en orden de prioridad: primero los visibles,
+  del centro hacia fuera, y luego la precarga. Cada petición **sustituye**
+  la cola del pool, así que lo que deja de hacer falta se descarta sin
+  dibujarse. Lo que ya está en marcha termina y el núcleo decide si le sirve
+  (tiles de otro documento: no; de otra escala: sí, como respaldo).
+- Los resultados vuelven a la interfaz por un canal que lee una suscripción
+  de iced, en lotes, y entran al núcleo como `Action::TileRendered`.
+- Ver el [ADR 0011](adr/0011-arquitectura-del-visor.md).
+
+```text
+ iced (hilo de UI)                          RenderPool (N hilos)
+ ─────────────────                          ────────────────────
+ scroll/resize/zoom ─► AppState::update ─► Effect::Render ─► submit (cola nueva)
+                                                                   │
+ Action::TileRendered ◄── suscripción ◄── canal ◄── deliver ◄── hayro
+```
 
 ## Estrategia de pruebas
 
@@ -75,8 +91,8 @@ dirección de dependencias se refleja en esta tabla.
 | Propiedades | `crates/*/tests/*_properties.rs` | `proptest` |
 | Integración | `crates/*/tests/` con `tests/fixtures/` | `cargo test` |
 | Extremo a extremo (CLI) | `apps/pdfu-cli/tests/` | binario real con `CARGO_BIN_EXE_*` |
-| Flujo de la app | `crates/pdfu-app/tests/` | shell mínimo sin ventana |
+| Flujo de la app | `crates/pdfu-app/tests/` | shell mínimo sin ventana; con el pool y hayro reales en `viewer_pool.rs` |
 | Fuzzing | `fuzz/` | `cargo-fuzz` (nightly, en CI) |
-| Regresión visual | M3 | PNG de referencia con tolerancia |
+| Regresión visual | `crates/pdfu-render/tests/visual.rs` y huellas del corpus | PNG de referencia con tolerancia |
 | Corpus real | `scripts/corpus.sh` | PDFs externos no versionados ([rendimiento.md](rendimiento.md)) |
 | Rendimiento | `crates/*/benches/` | `criterion` ([rendimiento.md](rendimiento.md)) |

@@ -40,6 +40,7 @@
 mod geometry;
 mod hayro_renderer;
 mod pixmap;
+pub mod pool;
 
 pub use geometry::{MAX_PAGE_SIDE, PixelRect, page_pixel_size};
 pub use hayro_renderer::HayroRenderer;

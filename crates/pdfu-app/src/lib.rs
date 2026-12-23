@@ -14,17 +14,49 @@
 //!
 //! Así la lógica se prueba sin ventanas, sin disco y sin hilos, y la GUI queda
 //! reducida a dibujar el estado y traducir eventos. Ver `docs/architecture.md`.
+//!
+//! El visor de páginas ([`viewer`]) sigue el mismo patrón: decide qué tiles
+//! dibujar y adónde desplazarse; el shell los renderiza en hilos (con
+//! [`pdfu_render::pool::RenderPool`]) y devuelve cada resultado como
+//! [`Action::TileRendered`].
+
+pub mod viewer;
 
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use pdfu_document::{Document, DocumentError, Encryption};
+use pdfu_render::pool::RenderJob;
+use pdfu_render::{Pixmap, RenderError};
+
+use viewer::{Navigation, TileKey, Viewer, ViewerEffects, Zoom};
 
 /// Estado completo de la aplicación.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct AppState {
     document: DocumentState,
+    /// Visor del documento abierto.
+    viewer: Option<Viewer>,
+    /// Tamaño de la zona del visor, en píxeles lógicos (se conserva entre
+    /// documentos: la ventana no cambia al abrir otro).
+    viewport_size: (f32, f32),
+    /// Píxeles físicos por píxel lógico.
+    scale_factor: f32,
+    /// Documentos abiertos hasta ahora: numera los visores.
+    opened: u64,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            document: DocumentState::default(),
+            viewer: None,
+            viewport_size: (0.0, 0.0),
+            scale_factor: 1.0,
+            opened: 0,
+        }
+    }
 }
 
 /// Situación del documento activo.
@@ -109,10 +141,44 @@ pub enum Action {
         /// Documento o error.
         result: LoadResult,
     },
+    /// El usuario desplazó la vista (píxeles lógicos desde el origen del
+    /// contenido).
+    Scrolled {
+        /// Desplazamiento horizontal.
+        x: f32,
+        /// Desplazamiento vertical.
+        y: f32,
+    },
+    /// La zona del visor cambió de tamaño (píxeles lógicos).
+    Resized {
+        /// Ancho.
+        width: f32,
+        /// Alto.
+        height: f32,
+    },
+    /// Cambió la escala de pantalla de la ventana (píxeles físicos por lógico).
+    ScaleFactorChanged(f32),
+    /// Acercar un nivel.
+    ZoomIn,
+    /// Alejar un nivel.
+    ZoomOut,
+    /// Elegir un zoom.
+    SetZoom(Zoom),
+    /// Saltar de página.
+    Navigate(Navigation),
+    /// Ir a la página escrita por el usuario (etiqueta o número).
+    GoToPage(String),
+    /// Terminó un tile pedido con [`Effect::Render`].
+    TileRendered {
+        /// Tile pedido.
+        key: TileKey,
+        /// Píxeles o error.
+        result: Result<Arc<Pixmap>, RenderError>,
+    },
 }
 
 /// Trabajo con efectos secundarios que el shell debe ejecutar.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[must_use = "los efectos deben ejecutarse para que la acción tenga consecuencias"]
 pub enum Effect {
     /// Nada que hacer.
@@ -125,13 +191,87 @@ pub enum Effect {
         /// Contraseña dada por el usuario (sin ella se prueba la vacía).
         password: Option<Password>,
     },
+    /// Sustituir los tiles pendientes por estos, en orden de prioridad, y
+    /// responder a cada uno con [`Action::TileRendered`].
+    Render(RenderTiles),
+    /// Descartar los tiles pendientes (se cerró el documento).
+    CancelRendering,
+    /// Desplazar la vista a este punto (píxeles lógicos).
+    ScrollTo {
+        /// Desplazamiento horizontal.
+        x: f32,
+        /// Desplazamiento vertical.
+        y: f32,
+    },
+    /// Varios efectos, en orden.
+    Batch(Vec<Effect>),
+}
+
+impl Effect {
+    /// Junta efectos: sin los [`Effect::None`] y aplanando los lotes.
+    pub fn batch(effects: impl IntoIterator<Item = Effect>) -> Effect {
+        let mut all: Vec<Effect> = effects.into_iter().flat_map(Effect::into_vec).collect();
+        match all.len() {
+            0 => Effect::None,
+            1 => all.remove(0),
+            _ => Effect::Batch(all),
+        }
+    }
+
+    /// Los efectos que hay que ejecutar, en orden, sin lotes ni
+    /// [`Effect::None`].
+    pub fn into_vec(self) -> Vec<Effect> {
+        match self {
+            Effect::None => Vec::new(),
+            Effect::Batch(effects) => effects.into_iter().flat_map(Effect::into_vec).collect(),
+            effect => vec![effect],
+        }
+    }
+}
+
+/// Tiles que hay que renderizar de un documento.
+#[derive(Debug, Clone)]
+pub struct RenderTiles {
+    /// Documento (compartido, barato de clonar).
+    pub document: Document,
+    /// Tiles, el más urgente primero.
+    pub tiles: Vec<TileKey>,
+}
+
+impl RenderTiles {
+    /// Trabajos para [`pdfu_render::pool::RenderPool::submit`].
+    pub fn jobs(&self) -> Vec<RenderJob<TileKey>> {
+        self.tiles
+            .iter()
+            .map(|key| RenderJob {
+                key: *key,
+                document: self.document.clone(),
+                request: key.request(),
+            })
+            .collect()
+    }
+}
+
+/// Dos peticiones son iguales si piden los mismos tiles: cada [`TileKey`]
+/// ya identifica su documento.
+impl PartialEq for RenderTiles {
+    fn eq(&self, other: &Self) -> bool {
+        self.tiles == other.tiles
+    }
 }
 
 impl AppState {
     /// Aplica una acción y devuelve el efecto que hay que ejecutar.
     pub fn update(&mut self, action: Action) -> Effect {
         match action {
-            Action::OpenRequested(path) => self.load(path, None),
+            Action::OpenRequested(path) => {
+                let cancel = if self.viewer.take().is_some() {
+                    Effect::CancelRendering
+                } else {
+                    Effect::None
+                };
+                Effect::batch([cancel, self.load(path, None)])
+            }
             Action::PasswordSubmitted(password) => match &self.document {
                 DocumentState::PasswordRequired { path, .. } => {
                     self.load(path.clone(), Some(password))
@@ -156,19 +296,66 @@ impl AppState {
                 if *current != path {
                     return Effect::None;
                 }
-                self.document = match result {
-                    Ok(loaded) => DocumentState::Loaded(loaded),
+                let attempted = *with_password;
+                match result {
+                    Ok(loaded) => self.show(loaded),
                     Err(error) if matches!(*error, DocumentError::PasswordRequired) => {
-                        DocumentState::PasswordRequired {
-                            path,
-                            attempted: *with_password,
-                        }
+                        self.document = DocumentState::PasswordRequired { path, attempted };
+                        Effect::None
                     }
-                    Err(error) => DocumentState::Failed { path, error },
-                };
-                Effect::None
+                    Err(error) => {
+                        self.document = DocumentState::Failed { path, error };
+                        Effect::None
+                    }
+                }
+            }
+            Action::Scrolled { x, y } => self.with_viewer(|viewer| viewer.scrolled(x, y)),
+            Action::Resized { width, height } => {
+                self.viewport_size = (width, height);
+                self.with_viewer(|viewer| viewer.resized(width, height))
+            }
+            Action::ScaleFactorChanged(scale_factor) => {
+                self.scale_factor = scale_factor;
+                self.with_viewer(|viewer| viewer.rescaled(scale_factor))
+            }
+            Action::ZoomIn => self.with_viewer(Viewer::zoom_in),
+            Action::ZoomOut => self.with_viewer(Viewer::zoom_out),
+            Action::SetZoom(zoom) => self.with_viewer(|viewer| viewer.set_zoom(zoom)),
+            Action::Navigate(navigation) => self.with_viewer(|viewer| viewer.navigate(navigation)),
+            Action::GoToPage(text) => self.with_viewer(|viewer| viewer.go_to_text(&text)),
+            Action::TileRendered { key, result } => {
+                self.with_viewer(|viewer| viewer.tile_rendered(key, result))
             }
         }
+    }
+
+    fn with_viewer(&mut self, change: impl FnOnce(&mut Viewer) -> ViewerEffects) -> Effect {
+        match &mut self.viewer {
+            Some(viewer) => {
+                let effects = change(viewer);
+                viewer_effect(viewer, effects)
+            }
+            None => Effect::None,
+        }
+    }
+
+    /// Muestra un documento recién abierto en un visor nuevo.
+    fn show(&mut self, loaded: LoadedDocument) -> Effect {
+        self.opened += 1;
+        let viewer = self.viewer.insert(Viewer::new(
+            self.opened,
+            loaded.document.clone(),
+            self.viewport_size,
+            self.scale_factor,
+        ));
+        // La vista vuelve al principio y pide las primeras páginas.
+        let effects = ViewerEffects {
+            scroll_to: Some((0.0, 0.0)),
+            ..viewer.scrolled(0.0, 0.0)
+        };
+        let effect = viewer_effect(viewer, effects);
+        self.document = DocumentState::Loaded(loaded);
+        effect
     }
 
     fn load(&mut self, path: PathBuf, password: Option<Password>) -> Effect {
@@ -184,6 +371,11 @@ impl AppState {
         &self.document
     }
 
+    /// Visor del documento abierto.
+    pub fn viewer(&self) -> Option<&Viewer> {
+        self.viewer.as_ref()
+    }
+
     /// Título de la ventana.
     pub fn window_title(&self) -> String {
         match &self.document {
@@ -194,6 +386,9 @@ impl AppState {
 
     /// Línea de estado legible por el usuario.
     pub fn status_line(&self) -> String {
+        if let Some(notice) = self.viewer.as_ref().and_then(Viewer::notice) {
+            return notice.to_owned();
+        }
         match &self.document {
             DocumentState::Empty => "Abre un PDF para empezar.".to_owned(),
             DocumentState::Loading { path, .. } => format!("Abriendo {}…", file_name(path)),
@@ -236,6 +431,21 @@ impl AppState {
             }
         }
     }
+}
+
+/// Traduce lo que pide el visor a efectos para el shell: primero el
+/// desplazamiento, después el renderizado.
+fn viewer_effect(viewer: &Viewer, effects: ViewerEffects) -> Effect {
+    let scroll = effects
+        .scroll_to
+        .map_or(Effect::None, |(x, y)| Effect::ScrollTo { x, y });
+    let render = effects.render.map_or(Effect::None, |tiles| {
+        Effect::Render(RenderTiles {
+            document: viewer.document().clone(),
+            tiles,
+        })
+    });
+    Effect::batch([scroll, render])
 }
 
 /// Ejecuta [`Effect::LoadDocument`]. Hace E/S bloqueante: el shell debe
@@ -380,7 +590,8 @@ mod tests {
             result: Ok(pdf("/docs/a.pdf")),
         });
 
-        assert_eq!(effect, Effect::None);
+        // La vista vuelve arriba; sin tamaño de ventana aún no hay tiles.
+        assert_eq!(effect, Effect::ScrollTo { x: 0.0, y: 0.0 });
         assert!(matches!(state.document(), DocumentState::Loaded(_)));
         assert_eq!(state.window_title(), "a.pdf — pdfu");
         assert_eq!(

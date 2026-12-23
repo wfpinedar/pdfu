@@ -3,10 +3,13 @@
 Utilidad PDF de escritorio (ver, organizar, anotar, rellenar, firmar…) escrita
 en **Rust puro**: Rápida, segura en memoria y pensada primero para **Linux** algún dia multiplataforma.
 
-> **Estado:** hitos M0 a M3 terminados. Lee PDFs reales (también cifrados
-> o dañados), muestra sus páginas, metadatos, marcadores, destinos y
-> etiquetas de página, y dibuja las páginas (enteras o por tiles, con
-> `hayro`); `pdfu render` las guarda en PNG. La GUI aún no las muestra (M4).
+> **Estado:** hitos M0 a M3 terminados y M4 en curso.
+> - Lee PDFs reales, también cifrados o dañados.
+> - Muestra sus páginas, metadatos, marcadores, destinos y etiquetas de
+>   página.
+> - Dibuja las páginas con `hayro`; `pdfu render` las guarda en PNG.
+> - La GUI es ya un visor con scroll continuo, zoom y navegación por
+>   páginas.
 > Progreso detallado en [ROADMAP.md](ROADMAP.md).
 
 ## Estructura
@@ -35,6 +38,7 @@ docs/              arquitectura, decisiones (ADR) y rendimiento
 
 ```sh
 cargo run -p pdfu-gui                          # aplicación de escritorio
+cargo run --release -p pdfu-gui -- archivo.pdf # abre un PDF al arrancar
 cargo run -p pdfu-cli -- info archivo.pdf      # CLI: metadatos, versión, páginas, cifrado
 cargo run -p pdfu-cli -- info --json archivo.pdf   # lo mismo en JSON
 cargo run -p pdfu-cli -- pages archivo.pdf     # etiqueta, tamaño y rotación de cada página
